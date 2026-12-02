@@ -197,8 +197,10 @@ async function runRefine(ep: Episode, tr: Transcript) {
   const finals = new Map<number, string>();
   const done = new Set<number>();
   const lost: [number, string, string][] = [];
-  const now0 = items();
+  const now0 = items(), fast0 = !!useJobs.getState().translations[ep.id]?.running;
   scenes.forEach((sc, k) => {
+    // Lines the fast tier has yet to translate: the scene waits for them, it is not done.
+    if (!sceneReady(sc, tr.segments, now0, fast0)) return;
     for (let i = sc.first; i <= sc.last; i++) if (hasDraft(tr.segments[i], now0[i]) && known[i] == null) return;
     done.add(k);
     for (let i = sc.first; i <= sc.last; i++) {
