@@ -79,7 +79,7 @@
 - 值是 `{t, e, q?, v?}`：译文、引擎、档位、提示词版本。按「单集 × 目标语言」存一个 blob。
 - 与 V.3 的差异：上下文版本不进键，只存进 `v` 字段。同一原文只留最新译文，读取方按 `e`/`v` 过滤。
 - 存储行是 `episode_id = "tm:<单集 id>"`、`kind = zh-CN|zh-TW`。原因：`db::save_transcript` 存新 transcript 时删除该集自己的 blob（含 `zh`），记忆必须活过这一步。
-- `jobs.ts` 写入快译档条目（期 5 起 `refineJob.ts` 写入 `q: "refined"` 条目）：`loadTranslation` 把旧 `items[]` 导入记忆；`translateEpisode` 建队列前按记忆补缺，只取当前引擎（或保留的 youtube/shared）的条目；整批完成的行和 `retranslateLine` 的结果写入记忆。流式半成品不写。
+- 写入方：`jobs.ts`、`liveTranslate.ts`（期 4，边转边译整行译完才写）、`refineJob.ts`（期 5，`q: "refined"` 条目）。`jobs.ts`：`loadTranslation` 把旧 `items[]` 导入记忆；`translateEpisode` 建队列前按记忆补缺，只取当前引擎（或保留的 youtube/shared）的条目；整批完成的行和 `retranslateLine` 的结果写入记忆。流式半成品不写。
 - `reset` 与按 id 重译不读记忆。`items[]` 与 `zh` blob 的格式不变。
 - 已知缺口：单集删除或换 id 时，`tm:<id>` 行不随之删除或迁移（Rust 侧，后续期处理）。
 
@@ -159,6 +159,15 @@ Qwen3 本地加 `-am`，DeepSeek 等只回文本的云端块走 `--align-only`�
   5. `PROMPT_VERSION` 未升版：精修提示词是新增的，没有改动已有提示词。记忆条目写 `v: PROMPT_VERSION`。
 - 共享：全期完成后再调一次 `shareTranslation`，上传精修后的 `items`。档位与版本不随之上传（接口只有 engine/model，要改 Rust 与服务端）。
 - 评测：`node scripts/eval-translate.mjs --refine`（可与 `--translate` 连用），`REFINE_MODEL` / `REVIEW_MODEL` 选模型。尚无真实模型的对比数据。
+### V.11 边转边译（期 4 已实现）
+
+- 模块：`liveTranslate.ts`（会话与队列）、`liveLines.ts`（拼句与接续，纯函数）、`translateQueue.ts`（排序、占位窗口、跳转去抖，纯函数）、
+  `machinePlaceholder.ts`（机翻占位）、`cueTrack.ts`（转写中与转写后同一套显示）。测试：`node src/lib/translateQueue.test.ts`、`node src/lib/liveLines.test.ts`。
+- 与 V.4 的差异：目标链路尚无词级对齐（期 2），成句直接用 ASR 行。有标点的 ASR 结果不调模型，按 Rust `resegment` 的规则拼句，
+  保证存盘后的行与直播行文本相同、记忆直接命中；只有无标点结果才走 `sentenceChunk`。
+- 接续：边界不同的行按开始时间与全文拼接直播译文（`carryOver`）。Rust `clean` 改了文字的行（回声、滚动重叠）拿不到，照常重译。
+- 已知缺口：云端块并发时，播放头落在尚未返回的早块里显示空白而不是「识别中」（只比较已识别到的最远位置）；
+  直播 ctx 由前若干行生成，存盘后 `translateEpisode` 因 `basis` 含行数会再做一次 ctx。
 
 ---
 

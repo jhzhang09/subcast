@@ -60,6 +60,19 @@
   - `show-ctx` 也是 ASR 热词来源：`asr_context::hotwords` 依次取单期术语、单期说话人、节目术语、节目说话人，去重、去逗号，上限 60 个。Qwen3 用 `--hotwords`，豆包用 `corpus.context`。
   - 提示词版本 `ai.ts::PROMPT_VERSION` 写进 ctx 的 `basis`，改版即重做 ctx。
   - 前缀缓存：每期翻译 system 逐字节不变（DeepSeek/OpenAI 自动缓存）。Anthropic 下 system 足够长时带 `cache_control`。`llm.rs` 把每次回复的缓存读写 token 打到 stderr（`llm usage …`）。
+  - 调度（`src/lib/translateQueue.ts`，方案 §4.8）：离播放头最近的批先译，已播过的距离按两倍计。播放头附近的大批拆出 12 行小批先跑。
+    跳转后 200ms 无新跳转才按新位置重排（`Playhead`），整期任务与边转边译共用。前瞻窗口 30s × clamp(倍速, 1, 4)。
+  - 边转边译（`src/lib/liveTranslate.ts`，方案 §V.4）：`asr.live` 的碎句先成句，再进快译队列。
+    - 成句：有标点时按 Rust `transcript::resegment` 的同一规则拼句（`liveLines.ts`），存盘后的行与直播行文本一致；
+      无标点（`needsSentencing`）且有模型时走 `sentenceChunk`。两者都滞后一组。云端块乱序到达时，夹在已提交行之间的段按完整段处理。
+    - 翻译：引擎与整期任务相同（模型或谷歌）。还在长的末批凑满 8 行或进入前瞻窗口才发。并发取整期任务起始值的一部分（≤4）。
+      收听别的单集时暂停发送。译文写进翻译记忆（`q: "fast"`）；流式半成品只显示。
+    - 收尾：转写存盘后 `finishLive` 把直播译文按存盘后的行写进记忆。边界不同的行由 `carryOver` 按开始时间与全文拼接译文。
+      模型成句与存盘全文相同时，成句结果直接存为 transcript，不再成句。`translateEpisode` 随后从记忆补齐，不重译。
+    - 显示：`useLive` 给出转写中的行与译文。`cueTrack.ts` 统一「转写中 / 转写后」的行，视频覆盖层与音频字幕都从它取。
+      播放头越过已识别位置时显示「识别中…」。
+  - 机翻占位（`src/lib/machinePlaceholder.ts`，方案 §4.7）：某行 1.5s × 倍速内要上屏仍无译文，单独用谷歌 gtx 译这一行，灰色显示。
+    最多 2 个请求同时进行；失败的行 10s 后再试。占位只在内存里，不写 `items[]`、翻译记忆与共享库。
   - `id|text` 行协议的解析在 `src/lib/lineProtocol.ts`，快译档与精修档共用，`ai.ts` 转出。
 - **精修档**（`src/lib/refine.ts` 引擎 + `src/lib/refineJob.ts` 外壳，方案 §V.3、§8）：快译档之后在后台重写译文。
   - 开关：设置 `refine`；未设置时跟随「精翻」（`translateQuality: "best"`）。谷歌翻译模式不精修。

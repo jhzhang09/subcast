@@ -5,8 +5,9 @@
  *           putMany and the TmEntry/TmMeta/TmBackend types.
  * [POS]: the translation memory of src/lib. Line translations live twice: items[] by segment index (blob "zh",
  *        read by the UI) and here by normalized source text, so a re-segmented, polished or streamed transcript
- *        reuses every line whose text it has seen. jobs.ts writes fast-tier lines (q "fast"); refineJob.ts writes
- *        refined lines (q "refined", v PROMPT_VERSION) and reads them back to resume.
+ *        reuses every line whose text it has seen. jobs.ts writes whole-episode lines (q "fast"); liveTranslate.ts
+ *        writes lines it translated while the episode was being transcribed (finished lines only, never streamed
+ *        halves); refineJob.ts writes refined lines (q "refined", v PROMPT_VERSION) and reads them back to resume.
  * [PROTOCOL]: Update this header on change, then check CLAUDE.md
  */
 import type { Segment } from "./api";

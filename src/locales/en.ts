@@ -2745,6 +2745,7 @@ const dict: Record<string, string> = {
   "还没有字幕": "No subtitles yet",
   "只分享补过标点的 YouTube 字幕": "Only punctuated YouTube captions can be shared here",
   "已识别 {n} 句，仅显示最近 200 句": "Recognized {n} lines, showing latest 200",
+  "识别中…": "Transcribing…",
   "本地与云端字幕识别全面升级为流式边出边看，新增 Silero VAD 语音切片、长视频说话人区分与 AI 整理字幕共享回传": "Upgraded local & cloud ASR to live streaming previews with Silero VAD segmentation, long-video speaker diarization, and shared AI-polished caption upload",
   "音频与本地流媒体代理全面加固：修复代理热切换与音频过期续链、优化停顿自愈与单集缓存清理、降低无特效 Web Audio 内存占用": "Hardened audio playback & local streaming proxy: fixed proxy hot-switching and expired audio URL renewal, improved stall recovery and single-episode cache clearing, and reduced idle Web Audio overhead",
   "YouTube 视频播放提速与稳定增强：支持 HLS/原生直连快路径与纯音频兜底、同名播客与视频孪生声纹对齐，以及设置页一键播放诊断日志": "Faster, more reliable YouTube video playback: HLS/native direct fast paths with audio-only fallback, twin podcast-video voiceprint alignment, and one-click playback diagnostics in Settings",

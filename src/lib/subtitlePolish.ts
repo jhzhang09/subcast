@@ -1,7 +1,8 @@
 /**
  * [INPUT]: 依赖 ./sentencing 的 sentenceSegments（成句引擎）；依赖 ./api 的 llmChat、saveTranscript、sharePolished、getBlob；
  *          依赖 ./jobs 的 llmReady 与 ../store 的 providerFor 选模型
- * [OUTPUT]: 导出 polishTranscriptPunctuation(ep, transcript, onProgress?, signal?) → 成句后存盘的 Transcript
+ * [OUTPUT]: 导出 polishTranscriptPunctuation(ep, transcript, onProgress?, signal?) → 成句后存盘的 Transcript；
+ *           sentencingAsk() → 成句模型的 Ask（liveTranslate.ts 流式成句用）
  * [POS]: lib 里成句的应用层外壳。jobs.ts::polishTranscript（手动按钮与自动成句共用）调用它；
  *        规则与协议全在 sentencing.ts，这里只负责选模型、读术语表、存盘与共享。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -23,6 +24,21 @@ async function pickProvider(): Promise<Provider> {
     if (p) return p;
   }
   throw new Error(t("请先在设置里配置可用的 AI 模型"));
+}
+
+const askOf = (provider: Provider): Ask => (system, user, sig) => llmChat({
+  provider,
+  system,
+  messages: [{ role: "user", content: user }],
+  maxTokens: 4000,
+  jsonMode: provider.protocol === "openai",
+  quick: true,
+  signal: sig,
+});
+
+/** 成句用的模型调用（先聊天模型，再翻译模型）。liveTranslate.ts 的流式成句与整期成句用同一个模型。 */
+export async function sentencingAsk(): Promise<Ask> {
+  return askOf(await pickProvider());
 }
 
 /**
@@ -54,15 +70,7 @@ export async function polishTranscriptPunctuation(
   signal?: AbortSignal,
 ): Promise<Transcript> {
   const provider = await pickProvider();
-  const ask: Ask = (system, user, sig) => llmChat({
-    provider,
-    system,
-    messages: [{ role: "user", content: user }],
-    maxTokens: 4000,
-    jsonMode: provider.protocol === "openai",
-    quick: true,
-    signal: sig,
-  });
+  const ask = askOf(provider);
   const parallel = provider.group === "local" || provider.protocol === "cli" ? 2 : 6;
   let result;
   try {

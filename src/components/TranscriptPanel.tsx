@@ -19,6 +19,8 @@ import { api, browserLocked, errorText, isBotCheck, needsBrowserAccess, rawError
 import { clock, sizeMb } from "../lib/format";
 import { generateTranscript, llmReady, loadTranscript, loadTranslation, needsTranslation, polishTranscript, restoreYoutubeTranscript, retranslateLine, stopPolish, stopTranslation, switchYoutubeTrack, translateEpisode, useJobs, type AsrJob } from "../lib/jobs";
 import { untranslatedIndices } from "../lib/translationCheck";
+import { useLive } from "../lib/liveTranslate";
+import { machineFor, usePlaceholders } from "../lib/machinePlaceholder";
 import { providerFor, useStore } from "../store";
 import { useClipTools } from "../lib/clipTools";
 import { ASR_SERVICES, CLOUD_ASR_MAIN, subtitleModeFor, subtitleModePatch, type Settings } from "../lib/settings";
@@ -110,8 +112,9 @@ function onLineClick(e: React.MouseEvent, seek: () => void) {
   lineClick = window.setTimeout(() => { if (!window.getSelection()?.toString().trim()) seek(); }, 260);
 }
 
-const Row = memo(function Row({ seg, voice, i, k, zh, active, playingActive, firstGlow, mode, origFirst, bad, retrying, onRetry, pending, onSeek, query, current, marks, reading, noted, onToggleNote, onCopyLine, onPosterLine, onAskLine, hlClass, hl, isVideo, onHlPreview, onHlClip, registerRow }: {
-  seg: Segment; /** The speaker's name, on the first line of each turn only. */ voice?: string; i: number; k: number; zh?: string | null; active: boolean; playingActive: boolean; firstGlow?: boolean; mode: string; origFirst?: boolean; bad?: boolean; retrying?: boolean; onRetry?: (i: number) => void; pending: boolean;
+const Row = memo(function Row({ seg, voice, i, k, zh, machine, active, playingActive, firstGlow, mode, origFirst, bad, retrying, onRetry, pending, onSeek, query, current, marks, reading, noted, onToggleNote, onCopyLine, onPosterLine, onAskLine, hlClass, hl, isVideo, onHlPreview, onHlClip, registerRow }: {
+  seg: Segment; /** The speaker's name, on the first line of each turn only. */ voice?: string; i: number; k: number; zh?: string | null;
+  /** A machine placeholder (machinePlaceholder.ts), shown greyed while the model's translation is on its way. */ machine?: string; active: boolean; playingActive: boolean; firstGlow?: boolean; mode: string; origFirst?: boolean; bad?: boolean; retrying?: boolean; onRetry?: (i: number) => void; pending: boolean;
   onSeek: (t: number, i: number) => void; query: string; current: boolean; marks: LearnMarks | null; reading?: boolean; noted?: boolean;
   onToggleNote?: (i: number) => void; onCopyLine?: (i: number) => void; onPosterLine?: (i: number) => void; onAskLine?: (i: number) => void;
   /** Highlight span styling, and the clip that starts at this line (its heading is drawn above it). */
@@ -122,7 +125,11 @@ const Row = memo(function Row({ seg, voice, i, k, zh, active, playingActive, fir
   // "中文" means Chinese only, learning mode or not; a line not translated yet shows its original meanwhile.
   const validZh = zh && !bad ? zh : null;
   const showOrig = mode !== "translation" || (!validZh && !pending);
-  const zhEl = showZh ? (validZh ? <p key="zh" className="zh">{highlight(validZh, query)}</p> : pending ? <span key="skel" className="skeleton" /> : null) : null;
+  const zhEl = showZh
+    ? validZh ? <p key="zh" className="zh">{highlight(validZh, query)}</p>
+      : machine ? <p key="zh" className="zh machine">{highlight(machine, query)}</p>
+      : pending ? <span key="skel" className="skeleton" /> : null
+    : null;
   const origEl = showOrig ? <p key="orig" className="orig">{marks && !query ? <LearnText text={seg.text} marks={marks} /> : highlight(seg.text, query)}</p> : null;
   const setRef = useCallback((el: HTMLDivElement | null) => { registerRow?.(k, el); }, [registerRow, k]);
   const line = (
@@ -332,6 +339,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
   const official = useJobs((s) => s.officialChecked[ep.id]);
   const officialError = useJobs((s) => s.officialError[ep.id]);
   const translation = useJobs((s) => s.translations[ep.id]);
+  const machineZh = usePlaceholders((s) => s[ep.id]);
   // Not `time`: it changes several times a second, and only the active line matters here (selected below).
   const { player, settings, saveSettings, current, openSettings } = useStore(useShallow((s) => ({ player: s.player, settings: s.settings, saveSettings: s.saveSettings, current: s.current, openSettings: s.openSettings })));
   const isCurrent = current?.id === ep.id;
@@ -941,6 +949,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
               seg={segments[i]}
               voice={segments[i].speaker && segments[i].speaker !== segments[i - 1]?.speaker ? segments[i].speaker : undefined}
               zh={translation?.items[i]}
+              machine={wantsZh ? machineFor(machineZh, segments[i].text) : undefined}
               active={i === active}
               playingActive={i === active && isPlaying}
               firstGlow={justTranscribed && i === 0}
@@ -1413,6 +1422,18 @@ function AsrEnginePopover({
   );
 }
 
+/** The playhead has caught up with the transcription: say so under the last line instead of leaving it blank. */
+function LiveCatchUp({ epId, heard }: { epId: string; heard: number }) {
+  const caughtUp = useStore((s) => s.current?.id === epId && s.time >= heard - 0.05);
+  if (!caughtUp) return null;
+  return (
+    <div className="line live line-wait" aria-live="polite">
+      <span className="line-time" />
+      <div className="line-text"><p className="orig muted"><Loader2 size={12} className="spin" aria-hidden /> {t("识别中…")}</p></div>
+    </div>
+  );
+}
+
 function AsrProgressView({
   ep,
   asr,
@@ -1437,13 +1458,21 @@ function AsrProgressView({
   const isDecode = asr.stage === "transcribe" && /正在解码音频|正在转换音频格式|解码|转换/.test(asr.message ?? "");
   const pct = Math.max(0, Math.min(100, Math.round(asr.progress * 100)));
   const isIndeterminate = asr.progress <= 0.01 && (asr.stage === "download" || isDecode);
+  // Grouped lines with their translations while it transcribes (liveTranslate.ts); the raw lines when it isn't running.
+  const live = useLive((s) => s[ep.id]);
+  const lines = live?.lines ?? asr.live;
+  const items = live?.items ?? [];
+  const heard = live?.heard ?? (asr.live.length ? asr.live[asr.live.length - 1].end : 0);
+  const machine = usePlaceholders((s) => s[ep.id]);
+  const showZh = !!live?.translate;
+  const origFirst = useStore((s) => s.settings.subtitleOrder === "orig-first");
 
-  if (asr.live.length > 0) {
+  if (lines.length > 0) {
     const label = ep.duration
       ? t("正在识别 · {elapsed} / {total}", { elapsed: clock(asr.progress * ep.duration), total: clock(ep.duration) })
       : t("正在识别");
-    const liveTail = asr.live.length > 200 ? asr.live.slice(-200) : asr.live;
-    const offset = asr.live.length - liveTail.length;
+    const offset = Math.max(0, lines.length - 200);
+    const liveTail = offset ? lines.slice(offset) : lines;
     return (
       <div className="transcript">
         <div className="asr-live-bar">
@@ -1459,16 +1488,27 @@ function AsrProgressView({
         </div>
         {offset > 0 && (
           <p className="live-head-note muted" style={{ fontSize: 12, margin: "4px 0 8px" }}>
-            {t("已识别 {n} 句，仅显示最近 200 句", { n: asr.live.length })}
+            {t("已识别 {n} 句，仅显示最近 200 句", { n: lines.length })}
           </p>
         )}
         <div className="lines">
-          {liveTail.map((s, i) => (
-            <div className="line live" key={offset + i} role="button" tabIndex={0} onClick={() => isCurrent && onSeek(s.start)}>
-              <span className="line-time">{clock(s.start)}</span>
-              <div className="line-text"><p className="orig">{s.text}{i === liveTail.length - 1 && <span className="live-caret" aria-hidden />}</p></div>
-            </div>
-          ))}
+          {liveTail.map((s, i) => {
+            const at = offset + i;
+            const zh = items[at] ?? undefined;
+            const placeholder = !zh && showZh ? machineFor(machine, s.text) : undefined;
+            const orig = <p key="orig" className="orig">{s.text}{at === lines.length - 1 && <span className="live-caret" aria-hidden />}</p>;
+            const zhEl = !showZh ? null
+              : zh ? <p key="zh" className="zh">{zh}</p>
+              : placeholder ? <p key="zh" className="zh machine">{placeholder}</p>
+              : null;
+            return (
+              <div className="line live" key={`${s.start}|${at}`} role="button" tabIndex={0} onClick={() => isCurrent && onSeek(s.start)}>
+                <span className="line-time">{clock(s.start)}</span>
+                <div className="line-text">{origFirst ? [orig, zhEl] : [zhEl, orig]}</div>
+              </div>
+            );
+          })}
+          {isCurrent && <LiveCatchUp epId={ep.id} heard={heard} />}
         </div>
       </div>
     );

@@ -1168,6 +1168,11 @@ input:focus, select:focus, textarea:focus { border-color: color-mix(in srgb, var
 /* live transcription */
 .line.live { --enter-y: 2px; animation: enter .3s var(--ease-out, var(--ease)); }
 .live-caret { display: inline-block; width: 2px; height: .95em; margin-left: 2px; vertical-align: -1px; background: var(--accent); animation: ia-caret 1s steps(2, jump-none) infinite; }
+/* Machine placeholder (plan §4.7): greyed until the model's translation replaces it; "识别中" when playback catches up with ASR. */
+.zh.machine { color: var(--muted) !important; }
+.sub-zh.machine { opacity: .62; }
+.sub-wait { opacity: .72; }
+.line-wait .orig { display: inline-flex; align-items: center; gap: 6px; }
 @keyframes ia-caret { 50% { opacity: 0; } }
 .asr-wait { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 56px 20px; text-align: center; }
 .asr-wait .muted { font-size: 12.5px; }
