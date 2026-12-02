@@ -2,10 +2,14 @@
  * [INPUT]: depends on node:module register (resolve hooks) and Node's TypeScript type stripping (22.6+) to load
  *          src/lib/ai.ts as the app ships it; on apiStub.mjs for llmChat; on env TRANSLATE_BASE_URL,
  *          TRANSLATE_API_KEY, TRANSLATE_MODEL for the translator endpoint (OpenAI-compatible).
- * [OUTPUT]: exports translatorConfig and translateWithApp(transcript, ctx, opts) → { items, ms, firstBatchMs, calls }.
+ * [OUTPUT]: exports translatorConfig, translateWithApp(transcript, ctx, opts) → { items, ms, firstBatchMs, calls } and
+ *           refineWithApp(transcript, ctx, items, opts) → { items, ms, calls, refine } (the refine tier, --refine).
  * [POS]: the translation-run mode of the evaluation harness: same prompts, batching, line protocol, salvage and
  *        polish as the app (ai.ts batches/batchShape/translateBatch), with the Tauri bridge swapped for fetch.
  *        It does not run jobs.ts scheduling (playhead order, adaptive concurrency), only a fixed worker pool.
+ *        refineWithApp runs src/lib/refine.ts (scenes, rewrite, critic, revise, display fit, consistency) the same
+ *        way; REFINE_MODEL / REVIEW_MODEL override the writer and reviewer models on the same endpoint. It does not
+ *        run refineJob.ts (playhead order, swaps, memory).
  * [PROTOCOL]: Update this header on change, then check CLAUDE.md
  */
 import { register } from "node:module";
@@ -27,6 +31,7 @@ export async function resolve(spec, ctx, next) {
   return next(spec, ctx);
 }`;
 let registered = false;
+const ensureHooks = () => { if (!registered) { register(`data:text/javascript,${encodeURIComponent(HOOKS)}`); registered = true; } };
 
 export function translatorConfig(env = process.env) {
   const { TRANSLATE_BASE_URL: baseUrl, TRANSLATE_API_KEY: key, TRANSLATE_MODEL: model } = env;
@@ -62,7 +67,7 @@ function llmOverFetch(cfg, stats) {
  */
 export async function translateWithApp(tr, ctx, { cfg = translatorConfig(), workers = 4, polish = false } = {}) {
   if (!cfg) throw new Error("set TRANSLATE_BASE_URL and TRANSLATE_MODEL (and TRANSLATE_API_KEY) for --translate");
-  if (!registered) { register(`data:text/javascript,${encodeURIComponent(HOOKS)}`); registered = true; }
+  ensureHooks();
   const stats = { calls: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
   globalThis.__EVAL_LLM__ = llmOverFetch(cfg, stats);
   const ai = await import(`${SRC}lib/ai.ts`);
@@ -83,4 +88,45 @@ export async function translateWithApp(tr, ctx, { cfg = translatorConfig(), work
   };
   await Promise.all(Array.from({ length: workers }, work));
   return { items, ms: Math.round(performance.now() - t0), firstBatchMs, model: cfg.model, ...stats };
+}
+
+/**
+ * Refines a translated fixture with the app's refine engine: every scene in order, then the consistency pass.
+ * @param tr     { title, show, segments }
+ * @param ctx    EpisodeContext or null
+ * @param items  the fast-tier translation, index-aligned with tr.segments
+ */
+export async function refineWithApp(tr, ctx, items, { cfg = translatorConfig(), workers = 2, env = process.env } = {}) {
+  if (!cfg) throw new Error("set TRANSLATE_BASE_URL and TRANSLATE_MODEL (and TRANSLATE_API_KEY) for --refine");
+  ensureHooks();
+  const stats = { calls: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
+  const writerModel = env.REFINE_MODEL || cfg.model, reviewerModel = env.REVIEW_MODEL || writerModel;
+  const writer = llmOverFetch({ ...cfg, model: writerModel }, stats), reviewer = llmOverFetch({ ...cfg, model: reviewerModel }, stats);
+  const ask = (role, system, user, signal) => (role === "writer" ? writer : reviewer)({ system, messages: [{ role: "user", content: user }], maxTokens: 16000, signal });
+  const ai = await import(`${SRC}lib/ai.ts`);
+  const rf = await import(`${SRC}lib/refine.ts`);
+  const segs = tr.segments, out = [...items];
+  const o = { variant: "zh-CN", brief: ai.contextBlock(tr.title ?? "", tr.show ?? "", ctx), ctx };
+  const totals = { scenes: 0, failedScenes: 0, rewritten: 0, flagged: 0, revised: 0, trimmed: 0, rejected: 0, consistencyFixed: 0 };
+  const lineOf = (i, draft) => ({ id: i, src: segs[i].text, draft, start: segs[i].start, end: segs[i].end, speaker: segs[i].speaker });
+  const queue = rf.groupScenes(segs);
+  totals.scenes = queue.length;
+  const t0 = performance.now();
+  const work = async () => {
+    for (let sc = queue.shift(); sc; sc = queue.shift()) {
+      const lines = [];
+      for (let i = sc.first; i <= sc.last; i++) if (rf.hasDraft(segs[i], items[i])) lines.push(lineOf(i, items[i]));
+      const r = await rf.refineScene(lines, ask, o);
+      if (!r.ok) { totals.failedScenes++; console.warn(`  scene ${sc.first}–${sc.last} kept drafts: ${r.stats.errors[0] ?? "no answer"}`); continue; }
+      for (const [id, text] of r.out) out[id] = text;
+      for (const k of ["rewritten", "flagged", "revised", "trimmed", "rejected"]) totals[k] += r.stats[k];
+    }
+  };
+  await Promise.all(Array.from({ length: workers }, work));
+  const all = [];
+  out.forEach((x, i) => { if (rf.hasDraft(segs[i], x)) all.push(lineOf(i, x)); });
+  const fixed = await rf.consistencyPass(all, ask, o);
+  for (const [id, text] of fixed) out[id] = text;
+  totals.consistencyFixed = fixed.size;
+  return { items: out, ms: Math.round(performance.now() - t0), model: writerModel, reviewer: reviewerModel, refine: totals, ...stats };
 }

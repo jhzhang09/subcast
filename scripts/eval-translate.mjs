@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * [INPUT]: depends on eval/fixtures/<id>/{transcript,translation?,ctx?,reference?,<candidate>?}.json;
- *          on eval/lib/metrics.mjs (deterministic), eval/lib/judge.mjs (--judge), eval/lib/appTranslate.mjs (--translate).
+ *          on eval/lib/metrics.mjs (deterministic), eval/lib/judge.mjs (--judge), eval/lib/appTranslate.mjs (--translate, --refine).
  * [OUTPUT]: writes eval/reports/<date>-<label>.json and prints one table row per fixture.
  * [POS]: the entry point of the subtitle evaluation harness (docs/SUBTITLE_TRANSLATION_PLAN.md §2). Every
  *        pipeline change runs it before and after; the numbers go into the PR description.
@@ -9,8 +9,10 @@
  *
  * Usage:
  *   node scripts/eval-translate.mjs [--label baseline] [--fixtures a,b] [--candidate segments.json]
- *                                   [--translate [--polish]] [--judge [--judge-limit 200]] [--no-write]
- * Env: TRANSLATE_BASE_URL / TRANSLATE_API_KEY / TRANSLATE_MODEL for --translate;
+ *                                   [--translate [--polish]] [--refine] [--judge [--judge-limit 200]] [--no-write]
+ *   --refine runs the refine tier (src/lib/refine.ts) over the translation (the fixture's, or --translate's).
+ * Env: TRANSLATE_BASE_URL / TRANSLATE_API_KEY / TRANSLATE_MODEL for --translate and --refine
+ *      (REFINE_MODEL / REVIEW_MODEL pick other models on that endpoint for --refine);
  *      EVAL_BASE_URL / EVAL_API_KEY / EVAL_MODEL for --judge (skipped with a note when unset).
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -34,6 +36,7 @@ if (!ids.length) { console.error("no fixtures"); process.exit(1); }
 const judging = flag("judge") && judgeConfig();
 if (flag("judge") && !judging) console.warn("--judge skipped: set EVAL_BASE_URL and EVAL_MODEL (and EVAL_API_KEY)");
 const translate = flag("translate") ? (await import("../eval/lib/appTranslate.mjs")).translateWithApp : null;
+const refine = flag("refine") ? (await import("../eval/lib/appTranslate.mjs")).refineWithApp : null;
 
 const results = [];
 for (const id of ids) {
@@ -53,19 +56,27 @@ for (const id of ids) {
     items = run.items;
     engine = `llm:${run.model}`;
   }
+  let refined = null;
+  if (refine && items) {
+    process.stdout.write(`refining ${id}…\n`);
+    refined = await refine({ ...tr, segments: cues }, ctx, items);
+    items = refined.items;
+    engine = `${engine ?? "fixture"}+refine:${refined.model}/${refined.reviewer}`;
+  }
   const row = {
     id, kind: tr.kind, source: tr.source, cues: cues.length, engine,
     segmentation: segmentationMetrics(tr.segments, cues),
     translation: items ? translationMetrics(cues, items, ctx?.terms ?? []) : null,
     chrF: ref?.items && items ? chrF(items, ref.items) : null,
     run: run && { ms: run.ms, firstBatchMs: run.firstBatchMs, calls: run.calls, inputTokens: run.inputTokens, outputTokens: run.outputTokens, cachedTokens: run.cachedTokens },
+    refine: refined && { ms: refined.ms, calls: refined.calls, inputTokens: refined.inputTokens, outputTokens: refined.outputTokens, cachedTokens: refined.cachedTokens, ...refined.refine },
     mqm: null,
   };
   if (judging && items) {
     process.stdout.write(`judging ${id}…\n`);
     row.mqm = await mqmJudge(cues, items, ctx, { limit: Number(opt("judge-limit", 200)) });
   }
-  if (run) row.items = items;
+  if (run || refined) row.items = items;
   results.push(row);
 }
 
@@ -101,7 +112,7 @@ if (!flag("no-write")) {
   mkdirSync(REPORTS, { recursive: true });
   const date = new Date().toISOString().slice(0, 10);
   const file = join(REPORTS, `${date}-${label}.json`);
-  const report = { label, date, node: process.version, translate: translate ? { polish: flag("polish") } : null, judge: judging ? { model: judging.model } : null, fixtures: results };
+  const report = { label, date, node: process.version, translate: translate ? { polish: flag("polish") } : null, refine: refine ? true : null, judge: judging ? { model: judging.model } : null, fixtures: results };
   writeFileSync(file, JSON.stringify(report, null, 1) + "\n");
   console.log(`\nreport → ${file.replace(root, "")}`);
 }

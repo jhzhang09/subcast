@@ -55,6 +55,18 @@
   - `show-ctx` 也是 ASR 热词来源：`asr_context::hotwords` 依次取单期术语、单期说话人、节目术语、节目说话人，去重、去逗号，上限 60 个。Qwen3 用 `--hotwords`，豆包用 `corpus.context`。
   - 提示词版本 `ai.ts::PROMPT_VERSION` 写进 ctx 的 `basis`，改版即重做 ctx。
   - 前缀缓存：每期翻译 system 逐字节不变（DeepSeek/OpenAI 自动缓存）。Anthropic 下 system 足够长时带 `cache_control`。`llm.rs` 把每次回复的缓存读写 token 打到 stderr（`llm usage …`）。
+  - `id|text` 行协议的解析在 `src/lib/lineProtocol.ts`，快译档与精修档共用，`ai.ts` 转出。
+- **精修档**（`src/lib/refine.ts` 引擎 + `src/lib/refineJob.ts` 外壳，方案 §V.3、§8）：快译档之后在后台重写译文。
+  - 开关：设置 `refine`；未设置时跟随「精翻」（`translateQuality: "best"`）。谷歌翻译模式不精修。
+  - 模型：写手用翻译服务商的 `refineModel`（缺省为翻译模型），思考 auto；评审用 `reviewModel`（缺省为写手模型），思考 high。
+  - 场景：按 2–5 分钟切段。满 2 分钟后在「句末 + ≥1.5s 停顿」处切；到 5 分钟或 90 行时取最佳切点。短尾并入前段。
+  - 每个场景依次：整段意译重写 → MQM 评审（只回有错的 id）→ 按意见修改，最多两轮 → 超过 9 字/秒的行精简，评审确认无信息丢失才采用。
+  - 每一步的结果都过确定性检查（空行、协议泄漏、未译、新增英文串、长度比、阿拉伯数字丢失），不过则保留上一步的译文。
+  - 全部场景完成后做全期一致性：ctx 术语与说话人在 ≥2 行出现且有行未用 ctx 译法时，一次请求改正这些行。
+  - 调度：`App.tsx` 启动 `startRefineWatcher`。只精修正在播放的单集；快译档追上播放头（前方 60 秒已译）或结束后才开始。场景从播放头往后、再回到开头，并发 2，可暂停。
+  - 替换：结果立即写入翻译记忆（`q: "refined"`、`v: PROMPT_VERSION`）。`items[]` 里的行在离开屏幕后才替换（不在显示中，且不在 2 秒内显示），并且只在该行仍是当初的草稿时替换。
+  - 续跑：记忆里每个有草稿的行都有当前版本 refined 条目的场景算已完成。全期完成后再次 `shareTranslation`，共享库得到精修后的 `items`。
+  - 已知缺口：`shareTranslation` 不带档位与提示词版本（要改 Rust 与服务端）；精修不改 cue 边界，中英联合切分（§8 第 4 步）未做。
 - **问答**：整集带时间戳文稿直接进上下文（主流模型 128k+ 足够一集）；超长时按章节检索。回答要求以 `[mm:ss]` 引用，前端渲染为可点击跳转。
 
 ## 复用自 qiaomu-clipper（MIT）
