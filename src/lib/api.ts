@@ -91,6 +91,8 @@ export interface WordTiming { s: number; e: number; w: string }
 export interface Segment { start: number; end: number; text: string; words?: WordTiming[]; /** Who speaks, when the source says so. */ speaker?: string }
 export interface Transcript { episodeId: string; source: string; language: string; segments: Segment[] }
 export interface SearchResult { title: string; author: string; cover?: string; feedUrl: string; genre?: string; episodes?: number; /** "youtube" for a YouTube channel; absent for an Apple Podcasts show. */ source?: "youtube" }
+/** The forced aligner's download state (wordalign.rs); `enabled` is the setting `asrAlign`. */
+export interface AlignerStatus { enabled: boolean; state: "ready" | "downloading" | "failed" | "missing" | "unneeded"; received: number; total?: number | null; error?: string | null; sizeMb: number }
 export interface ModelInfo { id: string; name: string; sizeMb: number; note: string; installed: boolean; /** Another app's copy, used in place (no download). */ from?: string | null }
 export interface Provider { id: string; name: string; protocol: "openai" | "anthropic" | "cli"; baseUrl: string; model: string; needsKey: boolean; keyUrl?: string; models?: string[]; group?: "relay" | "provider" | "local" | "cli" }
 export interface CloudAsr { id: string; name: string; note: string; protocol: "doubao" | "openai" | "deepseek"; baseUrl: string; model: string; models: string[]; keyUrl?: string; needsKey: boolean; chunkSecs?: number }
@@ -199,6 +201,9 @@ export const api = {
   asrElsewhere: () => invoke<{ app: string; format: string }[]>("asr_elsewhere"),
   rescanModels: () => invoke<void>("rescan_models"),
   downloadModel: (id: string, mirrorFirst: boolean) => invoke<void>("download_model", { id, mirrorFirst }),
+  alignerStatus: () => invoke<AlignerStatus>("aligner_status"),
+  /** Starts or stops the background aligner download to match the setting. */
+  alignerEnsure: () => invoke<AlignerStatus>("aligner_ensure"),
   deleteModel: (id: string) => invoke<void>("delete_model", { id }),
   getBlob: (episodeId: string, kind: string) => invoke<string | null>("get_blob", { episodeId, kind }),
   setBlob: async (episodeId: string, kind: string, data: string) => {
