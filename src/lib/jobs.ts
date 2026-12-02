@@ -10,6 +10,7 @@ import { isUntranslated } from "./translationCheck";
 import { providerFor, useStore } from "../store";
 import { subtitleModeFor } from "./settings";
 import { refreshSaved } from "./offline";
+import { configureMemory, fillFromMemory, flush as flushMemory, importItems, put as remember, putMany as rememberMany } from "./translationMemory";
 
 // Messages and errors are kept as the backend wrote them (so they can be matched) and translated with tr() where shown.
 export interface AsrJob { stage: "download" | "transcribe" | "done" | "error"; progress: number; message?: string; live: Segment[] }
@@ -192,6 +193,14 @@ export async function restoreYoutubeTranscript(ep: Episode) {
 const controllers = new Map<string, AbortController>();
 const saveTimers = new Map<string, number>();
 
+// The translation memory lives in its own blob row ("tm:<episode>", kind = target language): saving a new
+// transcript deletes the episode's own blobs ("zh" included), and the memory must outlive exactly that.
+configureMemory({
+  load: (epId, language) => api.getBlob(`tm:${epId}`, language),
+  save: (epId, language, data) => api.setBlob(`tm:${epId}`, language, data),
+  lang: targetZh,
+});
+
 export async function loadTranslation(id: string, total: number) {
   if (useJobs.getState().translations[id]) return;
   const raw = await api.getBlob(id, "zh");
@@ -200,6 +209,11 @@ export async function loadTranslation(id: string, total: number) {
   if (items.length !== total) items = Array.from({ length: total }, (_, i) => items[i] ?? null);
   const engine = ((await api.getBlob(id, "zh-engine")) as TranslateEngine | null) ?? undefined;
   patch("translations", id, { items, running: false, failed: 0, engine });
+  // Lines translated before the memory existed join it now, while items[] still matches the transcript.
+  const segs = useJobs.getState().transcripts[id]?.segments;
+  if (segs?.length === total && items.some((x) => x)) {
+    void importItems(id, segs, items.map((x, i) => (isUntranslated(segs[i].text, x) ? null : x)), { e: engine ?? "unknown" });
+  }
 }
 
 export function needsTranslation(t: Transcript) {
@@ -281,16 +295,32 @@ export async function translateEpisode(
   const label: TranslateEngine = targeted ? (force ?? job.engine ?? engine) : keep ? job.engine! : engine;
   patch("translations", ep.id, { items, running: true, failed: 0, engine: label, retrying: [] });
   if (!targeted || force) void api.setBlob(ep.id, "zh-engine", label);
+  // Gaps whose text this engine (or the kept one) already translated, under any segmentation, are filled from
+  // the translation memory instead of being asked again. An explicit retranslation (reset, ids) skips it.
+  let recalled = 0;
+  if (!targeted && !options?.reset) {
+    const known = await fillFromMemory(ep.id, tr.segments, (m) => m.e === engine || m.e === label);
+    items = items.map((x, i) => {
+      const k = known[i], text = tr.segments[i].text;
+      if (k == null || !isUntranslated(text, x) || isUntranslated(text, k)) return x;
+      recalled++;
+      return k;
+    });
+    if (recalled) patch("translations", ep.id, { ...useJobs.getState().translations[ep.id], items });
+  }
   const save = () => {
     window.clearTimeout(saveTimers.get(ep.id));
     saveTimers.set(ep.id, window.setTimeout(() => void api.setBlob(ep.id, "zh", JSON.stringify(useJobs.getState().translations[ep.id].items)), 800));
   };
-  const merge = (result: Map<number, string>) => {
+  /** Streamed partial lines are shown but only finished lines (`final`) enter the translation memory. */
+  const merge = (result: Map<number, string>, final = true) => {
     items = [...useJobs.getState().translations[ep.id].items];
     for (const [i, text] of result) items[i] = text;
     patch("translations", ep.id, { ...useJobs.getState().translations[ep.id], items });
     save();
+    if (final) void rememberMany(ep.id, [...result].map(([i, text]) => [tr.segments[i].text, text]), { e: engine, q: "fast" });
   };
+  if (recalled) save();
 
   // The glossary takes a model call (seconds; more with a local CLI). Don't stall concurrency longer than 1.8s:
   // first screen runs a 12-line micro-batch at once, and full parallelism opens when ctx resolves or 1.8s elapses.
@@ -394,7 +424,7 @@ export async function translateEpisode(
             for (const [id, text] of partial) {
               if (!isUntranslated(tr.segments[id].text, text)) live.set(id, text);
             }
-            if (live.size) merge(live);
+            if (live.size) merge(live, false);
           },
         });
         const got = new Map<number, string>();
@@ -448,6 +478,7 @@ export async function translateEpisode(
   controllers.delete(ep.id);
   const final = useJobs.getState().translations[ep.id];
   await api.setBlob(ep.id, "zh", JSON.stringify(final.items));
+  void flushMemory(ep.id);
   patch("translations", ep.id, { ...final, running: false, failed, error: failed || signal.aborted ? lastError || undefined : undefined });
   // A finished machine translation goes to the shared library with the transcript (when sharing is on), so the
   // next listener of this episode opens it bilingual at once.
@@ -497,6 +528,7 @@ export async function retranslateLine(ep: Episode, tr: Transcript, index: number
     items[index] = result;
     patch("translations", ep.id, { ...latest, items, retrying });
     await api.setBlob(ep.id, "zh", JSON.stringify(items));
+    void remember(ep.id, seg.text, result, { e: engine, q: "fast" });
     return true;
   }
   patch("translations", ep.id, { ...latest, retrying });
