@@ -8,6 +8,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, errorText, llmChat, type Provider } from "../lib/api";
 import { AGENTS, agentOf, agentProvider, agentProviderId, detectAgents, useAgents, type AgentKind, type FoundAgent } from "../lib/agents";
 import { GROUPS } from "../lib/settings";
+import { refineEnabled } from "../lib/refineJob";
 import { DefaultButton } from "./KeyField";
 import { Seg } from "./ReadingSettings";
 import { Mark } from "./ProviderMark";
@@ -95,6 +96,7 @@ export function ModelSettings({ ProviderEditor }: { ProviderEditor: (props: { p:
   const chatModels = modelOptions(settings.chatProvider, settings.chatModel);
   const guideModels = modelOptions(guideProviderId, settings.guideModel);
   const translateModels = google ? [] : modelOptions(settings.translateProvider, settings.translateModel);
+  const refining = refineEnabled(settings);
 
   return (
     <div className="ms">
@@ -202,7 +204,7 @@ export function ModelSettings({ ProviderEditor }: { ProviderEditor: (props: { p:
           <div className="reading-row">
             <span>{t("字幕翻译")}</span>
             <div className="ms-task-ctrls">
-              <select aria-label={t("字幕翻译服务商")} value={google ? "google" : settings.translateProvider} onChange={(e) => void saveSettings(e.target.value === "google" ? { translateMode: "google" } : { translateMode: "auto", translateProvider: e.target.value, translateModel: "", modelChosen: true })}>
+              <select aria-label={t("字幕翻译服务商")} value={google ? "google" : settings.translateProvider} onChange={(e) => void saveSettings(e.target.value === "google" ? { translateMode: "google" } : { translateMode: "auto", translateProvider: e.target.value, translateModel: "", refineModel: "", reviewModel: "", modelChosen: true })}>
                 <option value="google">{t("谷歌翻译（免费）")}</option>
                 {withCurrent(settings.translateProvider).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
               </select>
@@ -221,6 +223,26 @@ export function ModelSettings({ ProviderEditor }: { ProviderEditor: (props: { p:
                 <Seg value={settings.translateQuality} options={[["fast", t("快速")], ["best", t("精翻")]]} onChange={(q) => void saveSettings({ translateQuality: q })} />
               </div>
               <p className="muted small">{settings.translateQuality === "best" ? t("翻完再通读润色一遍，更准，时间和费用约多一倍。") : t("一遍翻完，最快。")}</p>
+              <div className="reading-row">
+                <span>{t("后台精修")}</span>
+                <Seg value={refining ? "on" : "off"} options={[["off", t("不精修")], ["on", t("边听边精修")]]} onChange={(v) => void saveSettings({ refine: v === "on" })} />
+              </div>
+              {refining && translateModels.length > 0 && (
+                <div className="reading-row">
+                  <span>{t("精修与评审")}</span>
+                  <div className="ms-task-ctrls">
+                    <select aria-label={t("精修模型")} value={settings.refineModel ?? ""} onChange={(e) => void saveSettings({ refineModel: e.target.value })}>
+                      <option value="">{t("跟随翻译模型")}</option>
+                      {translateModels.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                    <select aria-label={t("评审模型")} value={settings.reviewModel ?? ""} onChange={(e) => void saveSettings({ reviewModel: e.target.value })}>
+                      <option value="">{t("跟随精修模型")}</option>
+                      {translateModels.map((m) => <option key={m} value={m}>{m}</option>)}
+                    </select>
+                  </div>
+                </div>
+              )}
+              <p className="muted small">{refining ? t("播放时在后台按段重写、评审、统一术语，改好的句子离开屏幕后再替换。比快速翻译多花几倍 token。") : t("只保留快速翻译的结果。")}</p>
             </>
           )}
           <div className="reading-row">

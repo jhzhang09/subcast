@@ -139,6 +139,12 @@ export interface Settings {
   guideModel?: string;
   /** Optional model override for subtitle translation ("" uses the translate provider's model). */
   translateModel?: string;
+  /** Background refine tier (refineJob.ts); unset follows translateQuality "best". */
+  refine?: boolean;
+  /** Model for the refine rewrite, same provider as translation ("" = the translate model). */
+  refineModel?: string;
+  /** Model for the refine critic ("" = the refine model). */
+  reviewModel?: string;
   /** A standing instruction added to every question. */
   chatPrompt: string;
   chatPromptOn: boolean;

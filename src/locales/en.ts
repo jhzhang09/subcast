@@ -2756,6 +2756,21 @@ const dict: Record<string, string> = {
   "对齐模型下载失败，可重试；识别照常进行": "The alignment model failed to download. Try again; transcription still works",
   "需要时在后台下载约 {size} 的对齐模型": "Downloads a {size} alignment model in the background when needed",
   "使用 Qwen3-ASR 或 DeepSeek 识别时自动启用": "Turns on by itself when you transcribe with Qwen3-ASR or DeepSeek",
+  "后台精修": "Background refine",
+  "不精修": "Off",
+  "边听边精修": "While you listen",
+  "精修与评审": "Refine & review",
+  "精修模型": "Refine model",
+  "评审模型": "Review model",
+  "跟随翻译模型": "Same as translation",
+  "跟随精修模型": "Same as refine",
+  "播放时在后台按段重写、评审、统一术语，改好的句子离开屏幕后再替换。比快速翻译多花几倍 token。": "While you play, each section is rewritten, reviewed and made consistent in the background; a refined line replaces the old one once it is off screen. Uses several times the tokens of fast translation.",
+  "只保留快速翻译的结果。": "Keeps the fast translation as it is.",
+  "精修": "Refined",
+  "精修 {done}/{total}": "Refining {done}/{total}",
+  "这一集的译文已在后台精修": "This episode's translation was refined in the background",
+  "精修已暂停，点一下继续": "Refining is paused. Click to resume",
+  "正在后台逐段精修译文，点一下暂停": "Refining the translation section by section in the background. Click to pause",
 };
 
 export default dict;

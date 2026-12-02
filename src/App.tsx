@@ -20,6 +20,7 @@ import { stepSubScale, useReadingSettings } from "./lib/reading";
 import { useThemeSetting } from "./lib/theme";
 import { useRevealOnExpand } from "./lib/reveal";
 import { startJobListeners, useJobs } from "./lib/jobs";
+import { startRefineWatcher } from "./lib/refineJob";
 import { useStore } from "./store";
 import { useClipMark } from "./lib/clipMark";
 import { MiniPlayer, Sidebar, Toast, TopBar } from "./components/Chrome";
@@ -70,6 +71,7 @@ export default function App() {
 
   useEffect(() => {
     startJobListeners();
+    startRefineWatcher();
     void startOffline();
     void loadFavorites();
     void loadNotes();

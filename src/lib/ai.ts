@@ -1,7 +1,7 @@
 /**
  * [INPUT]: depends on llmChat from ./api; clock from ./format; lang/t/targetZh from ./i18n;
- *          extractCandidateTerms and glossary types from ./terms
- * [OUTPUT]: exports PROMPT_VERSION, EpisodeContext, translationSystem, batchShape, batches, parseLineProtocol, salvage,
+ *          extractCandidateTerms and glossary types from ./terms; parseLineProtocol from ./lineProtocol (re-exported)
+ * [OUTPUT]: exports PROMPT_VERSION, EpisodeContext, contextBlock, translationSystem, batchShape, batches, parseLineProtocol, salvage,
  *           translateBatch, makeEpisodeContext, plus the Q&A / article / quote / chapter prompt helpers
  * [POS]: the prompt layer of src/lib. jobs.ts drives translation through it; showGlossary.ts feeds it known terms.
  * [PROTOCOL]: Update this header on change, then check CLAUDE.md
@@ -10,6 +10,9 @@ import { llmChat, type ChatMessage, type Provider, type Segment } from "./api";
 import { clock } from "./format";
 import { lang, t, targetZh, type Lang } from "./i18n";
 import { extractCandidateTerms, type GlossarySpeaker, type GlossaryTerm } from "./terms";
+import { parseLineProtocol } from "./lineProtocol";
+
+export { parseLineProtocol };
 
 // ---- subtitle translation ---------------------------------------------------------------------------------
 // Synthesised from qiaomu-clipper (salvage + re-ask only the missing ids), VideoLingo (an episode summary and a
@@ -49,7 +52,7 @@ Never merge, split or move content between ids. If a sentence spans several ids,
 Output ONLY the id|translation lines in order, one per line. No JSON, no Markdown, no commentary.`;
 };
 
-function contextBlock(title: string, show: string, ctx?: EpisodeContext | null): string {
+export function contextBlock(title: string, show: string, ctx?: EpisodeContext | null): string {
   const lines = [`EPISODE: ${show ? `${show} — ` : ""}${title}`];
   if (ctx?.summary) lines.push(`SUMMARY: ${ctx.summary}`);
   if (ctx?.speakers?.length) lines.push(`SPEAKERS: ${ctx.speakers.map((p) => `${p.name}${p.zh && p.zh !== p.name ? ` → ${p.zh}` : ""}${p.role ? ` (${p.role})` : ""}`).join("; ")}`);
@@ -142,27 +145,6 @@ function parseJson(answer: string): unknown {
   if (start < 0) throw new Error(t("模型没有返回 JSON"));
   const end = Math.max(text.lastIndexOf("}"), text.lastIndexOf("]"));
   return JSON.parse(text.slice(start, end + 1));
-}
-
-/** Incremental line parser for compact `id|translation` responses. When `completeOnly` is true, ignores a trailing unterminated line during streaming. */
-export function parseLineProtocol(answer: string, ids: number[], completeOnly = false): Map<number, string> {
-  const out = new Map<number, string>();
-  const want = new Set(ids);
-  const cleaned = answer.replace(/^```[^\n]*\n?|\n?```\s*$/g, "");
-  const rawLines = cleaned.split(/\r?\n/);
-  const limit = completeOnly && !cleaned.endsWith("\n") ? Math.max(0, rawLines.length - 1) : rawLines.length;
-  for (let i = 0; i < limit; i++) {
-    const line = rawLines[i].trim();
-    if (!line) continue;
-    const m = line.match(/^(?:\[|【)?(\d+)(?:\]|】)?\s*[|｜]\s*(.*)$/);
-    if (!m) continue;
-    const id = Number(m[1]);
-    if (!want.has(id) || out.has(id)) continue;
-    let text = m[2].trim();
-    if (text === '""' || text === "''") text = "";
-    out.set(id, text);
-  }
-  return out;
 }
 
 /** Every well-formed entry the answer holds, supporting compact `id|translation` lines and JSON fallback. */

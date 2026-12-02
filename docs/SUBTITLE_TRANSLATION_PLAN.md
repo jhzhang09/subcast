@@ -79,7 +79,7 @@
 - 值是 `{t, e, q?, v?}`：译文、引擎、档位、提示词版本。按「单集 × 目标语言」存一个 blob。
 - 与 V.3 的差异：上下文版本不进键，只存进 `v` 字段。同一原文只留最新译文，读取方按 `e`/`v` 过滤。
 - 存储行是 `episode_id = "tm:<单集 id>"`、`kind = zh-CN|zh-TW`。原因：`db::save_transcript` 存新 transcript 时删除该集自己的 blob（含 `zh`），记忆必须活过这一步。
-- `jobs.ts` 是唯一写入方：`loadTranslation` 把旧 `items[]` 导入记忆；`translateEpisode` 建队列前按记忆补缺，只取当前引擎（或保留的 youtube/shared）的条目；整批完成的行和 `retranslateLine` 的结果写入记忆。流式半成品不写。
+- `jobs.ts` 写入快译档条目（期 5 起 `refineJob.ts` 写入 `q: "refined"` 条目）：`loadTranslation` 把旧 `items[]` 导入记忆；`translateEpisode` 建队列前按记忆补缺，只取当前引擎（或保留的 youtube/shared）的条目；整批完成的行和 `retranslateLine` 的结果写入记忆。流式半成品不写。
 - `reset` 与按 id 重译不读记忆。`items[]` 与 `zh` blob 的格式不变。
 - 已知缺口：单集删除或换 id 时，`tm:<id>` 行不随之删除或迁移（Rust 侧，后续期处理）。
 
@@ -148,6 +148,17 @@ SUBCAST_P0_WAV=ex.wav SUBCAST_P0_REF=wh.json SUBCAST_DATA=~/Library/Application\
 **结论**：强制对齐把句首中位误差从 0.6–0.8 s 降到约 60 ms，已达 V.6 的 ≤150 ms 目标；p95 仍高于 400 ms，
 主要来自 Whisper 参照本身与常见首词（like、and）的错配，待期 1 用人工标注复核后定终值。期 2 按此接入：
 Qwen3 本地加 `-am`，DeepSeek 等只回文本的云端块走 `--align-only`，任一步失败都退回能量估时。
+### V.10 精修档（期 5 已实现，不含联合切分）
+
+- 引擎 `src/lib/refine.ts`（纯逻辑 + 注入的 `RefineAsk`，node 可测），外壳 `src/lib/refineJob.ts`（调度、替换、记忆）。细节见 `docs/ARCHITECTURE.md`「精修档」。
+- 与 §8 的差异：
+  1. 不另做「整期阅读」：复用快译档的 ctx（摘要、说话人、带词义的术语），即 `ai.ts::contextBlock`。
+  2. 显示适配在每个场景末尾做，早于全期一致性。一致性只改术语，改后的行不再精简。
+  3. 评审与写手默认同一模型；配置 `reviewModel` 时用它评审。思考：写手 auto，评审 high。
+  4. 中英联合切分（第 4 步）未做：它改 cue 边界，需要期 2 的词级时间。
+  5. `PROMPT_VERSION` 未升版：精修提示词是新增的，没有改动已有提示词。记忆条目写 `v: PROMPT_VERSION`。
+- 共享：全期完成后再调一次 `shareTranslation`，上传精修后的 `items`。档位与版本不随之上传（接口只有 engine/model，要改 Rust 与服务端）。
+- 评测：`node scripts/eval-translate.mjs --refine`（可与 `--translate` 连用），`REFINE_MODEL` / `REVIEW_MODEL` 选模型。尚无真实模型的对比数据。
 
 ---
 

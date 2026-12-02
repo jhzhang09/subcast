@@ -266,8 +266,8 @@ function concurrency(p?: Provider | null): { start: number; max: number } {
   return { start: 4, max: 8 };
 }
 
-const RATE_LIMIT = /太频繁|429|rate.?limit|overload|繁忙|busy/i;
-const FATAL = /API Key|权限|不存在|连不上|网络|余额|insufficient/i;
+export const RATE_LIMIT = /太频繁|429|rate.?limit|overload|繁忙|busy/i;
+export const FATAL = /API Key|权限|不存在|连不上|网络|余额|insufficient/i;
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((res) => { const t = window.setTimeout(res, ms); signal?.addEventListener("abort", () => { window.clearTimeout(t); res(); }); });
 
 /** The episode's summary and glossary for translation (blob "ctx"), made once per model, notes and prompt version;
