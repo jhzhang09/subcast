@@ -3,7 +3,7 @@
  * [OUTPUT]: 导出 sentenceSegments、sentenceChunk、needsSentencing、SENTENCING_SYSTEM，
  *           以及协议与规则的纯函数 buildUnits、parseGroups、validateGroups、enforceHardRules、ruleSplit、
  *           hardRuleViolations、spansToSegments
- * [POS]: lib 的成句引擎（方案 §3.3–§3.5）。subtitlePolish.ts 用它整期成句并存盘；
+ * [POS]: lib 的成句引擎（方案 §3.3–§3.5）。单位是词，长 cue 无词级时间时按字数估词。subtitlePolish.ts 用它整期成句并存盘；
  *        期 4 的流式 ASR 每块调用 sentenceChunk。模型只定边界和标点，文本与时间由本文件从原数据重建。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -23,6 +23,10 @@ const CJK_RE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/g;
 const HAS_CJK = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 const LATIN_TOKEN_RE = /[\p{L}\p{N}]+(?:['’][\p{L}]+)?/gu;
 const STRIP_RE = /[\s\p{P}\p{S}]/gu;
+/** 拆长 cue 用：一个 CJK 字或一段不含空格的非 CJK 文本为一个词。 */
+const TOKEN_RE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff][^\s\p{L}\p{N}]*|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]+/gu;
+/** 无词级时间的 cue 超过 8 词（16 个 CJK 字）就拆成估计的词，否则整条作为一个单位。 */
+const SPLIT_CUE_ABOVE = 8;
 const TERMINAL_RE = /[.?!。？！…]["'”’）)\]]*\s*$/;
 /** 一组不能停在这些词后面（规则 4）：连词、介词、冠词、物主词、助动词、不定式标记。 */
 const DANGLING = new Set(
@@ -82,7 +86,8 @@ const lastWord = (s: string) => (s.toLowerCase().match(/[\p{L}']+(?=[^\p{L}']*$)
 const joinTexts = (parts: string[]) => parts.reduce((acc, p) => {
   if (!acc) return p;
   if (!p) return acc;
-  const glue = /[\u2e80-\u9fff]$/.test(acc) && /^[\u2e80-\u9fff]/.test(p) ? "" : " ";
+  // 中文侧不加空格（"用" + "GPT" → "用GPT"）；英文之间加一个空格。
+  const glue = /[\u2e80-\u9fff\uff00-\uffef]$/.test(acc) || /^[\u2e80-\u9fff\uff00-\uffef]/.test(p) ? "" : " ";
   return acc + glue + p;
 }, "");
 
@@ -100,6 +105,19 @@ export function buildUnits(segments: Segment[]): Unit[] {
         const borrowed = k === words.length - 1 || Math.abs(w.e - words[k + 1].s) < 0.005;
         const speechEnd = borrowed ? Math.min(w.e, w.s + Math.min(1.5, Math.max(0.4, [...text].length * 0.12))) : w.e;
         units.push(makeUnit(text, w.s, w.e, speechEnd, seg.speaker, w));
+      });
+    } else if (sizeOf(seg.text) > SPLIT_CUE_ABOVE) {
+      // 没有词级时间的长 cue（存盘时已被 resegment 合到 ~30 词）：按字符数比例估词时间，模型才能在 cue 内断句。
+      // 估出的时间不挂 word，也不产生段内停顿；cue 之间的停顿仍是真的。
+      const toks = seg.text.match(TOKEN_RE) ?? [];
+      const chars = toks.reduce((n, w) => n + [...w].length, 0);
+      const dur = Math.max(0, seg.end - seg.start);
+      let at = 0;
+      toks.forEach((w) => {
+        const s = seg.start + (dur * at) / chars;
+        at += [...w].length;
+        const e = seg.start + (dur * at) / chars;
+        units.push(makeUnit(w, s, e, e, seg.speaker));
       });
     } else if (seg.text.trim()) {
       units.push(makeUnit(seg.text.trim(), seg.start, seg.end, seg.end, seg.speaker));

@@ -164,3 +164,22 @@ test("sentenceChunk holds the last group back until the next chunk", async () =>
   assert.deepEqual(b.segments.map((s) => s.text), ["and honestly nobody cared at all"]);
   assert.equal(b.state.tail.length, 0);
 });
+
+test("a long cue without word timings is split into estimated words; short ones stay whole", () => {
+  const u = buildUnits([
+    { start: 0, end: 10, text: "credit card, like basically almost anything a human can do. I think" },
+    { start: 10, end: 12, text: "we want that" },
+  ]);
+  assert.equal(u.length, 13);
+  assert.equal(u[0].text, "credit");
+  assert.equal(u[1].text, "card,");
+  assert.ok(u.every((x, i) => i === 0 || x.start >= u[i - 1].start));
+  assert.equal(u[11].end, 10);
+  assert.equal(u[12].text, "we want that");
+  assert.equal(u[0].word, undefined);
+  const zh = buildUnits([{ start: 0, end: 9, text: "我们用GPT做了一个产品，然后大家都很喜欢它" }]);
+  assert.deepEqual(zh.slice(0, 4).map((x) => x.text), ["我", "们", "用", "GPT"]);
+  assert.equal(zh[9].text, "品，");
+  const segs = spansToSegments(zh, [{ a: 0, b: zh.length - 1 }]);
+  assert.equal(segs[0].text, "我们用GPT做了一个产品，然后大家都很喜欢它");
+});
