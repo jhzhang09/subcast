@@ -1,5 +1,6 @@
 //! [INPUT]: depends on asr (CrispASR runs, Silero), vad (energy timing, chunks, speech onsets) and wordalign.
-//! [OUTPUT]: provides one ignored test, `phase0_compare`, that prints the 期 0 numbers of the subtitle plan.
+//! [OUTPUT]: provides ignored tests: `phase0_compare` prints the 期 0 numbers of the subtitle plan;
+//!           `downloaded_model_checks_out` hashes the installed aligner model.
 //! [POS]: test-only measurement harness of subcast-core (compiled under cfg(test)); not part of the app.
 //! [PROTOCOL]: Update this header on change, then check CLAUDE.md
 //!
@@ -158,4 +159,13 @@ async fn phase0_compare() {
         println!("{r:7.2} | {:7.2} | {:7.2} | {}", f.start, e.start, f.text.chars().take(50).collect::<String>());
     }
     let _ = std::fs::remove_dir_all(Path::new(&work));
+}
+
+/// The installed model passes the same size and SHA-256 checks as a fresh background download.
+#[tokio::test]
+#[ignore]
+async fn downloaded_model_checks_out() {
+    let Ok(data) = std::env::var("SUBCAST_DATA") else { return };
+    let p = wordalign::installed(Path::new(&data)).expect("aligner model of the right size");
+    assert!(wordalign::verify(&p).await);
 }

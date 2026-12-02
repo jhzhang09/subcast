@@ -85,6 +85,8 @@ pub fn status(data: &Path, enabled: bool, needed: bool) -> Status {
 /// Starts the background download unless one runs or the model is there. Returns at once.
 /// Retries over both hosts with growing pauses; `cancel_download` stops it and leaves no partial file.
 pub fn start_download(data: PathBuf, mirror_first: bool) {
+    // Called from sync code too (settings saved from a blocking thread, the CLI): no runtime, no download.
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
     if installed(&data).is_some() { return; }
     let cancel = {
         let mut d = DL.lock();
@@ -93,7 +95,7 @@ pub fn start_download(data: PathBuf, mirror_first: bool) {
         *d = Dl { running: true, cancel: Some(c.clone()), ..Default::default() };
         c
     };
-    tokio::spawn(async move {
+    rt.spawn(async move {
         let r = download_with_retries(&data, mirror_first, &cancel).await;
         let mut d = DL.lock();
         d.running = false;
@@ -131,7 +133,7 @@ async fn download_with_retries(data: &Path, mirror_first: bool, cancel: &AtomicB
                     }
                     return Ok(());
                 }
-                Ok(()) => { let _ = tokio::fs::remove_file(&tmp).await; err = anyhow!("下载的文件校验不符"); }
+                Ok(()) => { let _ = tokio::fs::remove_file(&tmp).await; err = anyhow!("下载的文件校验不符"); } // i18n-ignore (logged, not shown)
                 Err(e) if cancel.load(Ordering::Relaxed) => return Err(e),
                 Err(e) => err = e,
             }
@@ -147,7 +149,7 @@ async fn pause(d: Duration, cancel: &AtomicBool) {
     }
 }
 
-async fn verify(path: &Path) -> bool {
+pub(crate) async fn verify(path: &Path) -> bool {
     let p = path.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<bool> {
         use sha2::{Digest, Sha256};
@@ -179,8 +181,8 @@ pub fn words_from_item(item: &Value, offset: f64) -> Vec<WordTiming> {
 
 /// `--align-only --align-format json` output: `[{"start":0.0,"end":0.16,"word":"Have"}, …]` in seconds.
 pub fn parse_align_only(body: &str, offset: f64) -> Result<Vec<WordTiming>> {
-    let v: Value = serde_json::from_str(body.trim()).context("对齐结果无法解析")?;
-    let arr = v.as_array().ok_or_else(|| anyhow!("对齐结果无法解析"))?;
+    let v: Value = serde_json::from_str(body.trim()).context("对齐结果无法解析")?; // i18n-ignore (logged, not shown)
+    let arr = v.as_array().ok_or_else(|| anyhow!("对齐结果无法解析"))?; // i18n-ignore (logged, not shown)
     Ok(arr.iter().filter_map(|w| {
         let text = w["word"].as_str()?.trim();
         if text.is_empty() { return None; }
@@ -220,8 +222,8 @@ pub async fn align_text(al: &Aligner, pcm: &[f32], text: &str, offset: f64) -> R
     let out = tokio::time::timeout(deadline, cmd.output()).await;
     let _ = tokio::fs::remove_file(&wav).await;
     let _ = tokio::fs::remove_file(&txt).await;
-    let out = out.map_err(|_| anyhow!("对齐超时"))?.context("无法启动对齐程序")?;
-    if !out.status.success() { return Err(anyhow!("对齐失败（{}）", out.status)); }
+    let out = out.map_err(|_| anyhow!("对齐超时"))?.context("无法启动对齐程序")?; // i18n-ignore (logged, not shown)
+    if !out.status.success() { return Err(anyhow!("对齐失败（{}）", out.status)); } // i18n-ignore (logged, not shown)
     parse_align_only(&String::from_utf8_lossy(&out.stdout), offset)
 }
 
