@@ -79,7 +79,7 @@
 - 值是 `{t, e, q?, v?}`：译文、引擎、档位、提示词版本。按「单集 × 目标语言」存一个 blob。
 - 与 V.3 的差异：上下文版本不进键，只存进 `v` 字段。同一原文只留最新译文，读取方按 `e`/`v` 过滤。
 - 存储行是 `episode_id = "tm:<单集 id>"`、`kind = zh-CN|zh-TW`。原因：`db::save_transcript` 存新 transcript 时删除该集自己的 blob（含 `zh`），记忆必须活过这一步。
-- `jobs.ts` 是唯一写入方：`loadTranslation` 把旧 `items[]` 导入记忆；`translateEpisode` 建队列前按记忆补缺，只取当前引擎（或保留的 youtube/shared）的条目；整批完成的行和 `retranslateLine` 的结果写入记忆。流式半成品不写。
+- `jobs.ts` 与 `liveTranslate.ts`（期 4，边转边译整行译完才写）是写入方。`jobs.ts`：`loadTranslation` 把旧 `items[]` 导入记忆；`translateEpisode` 建队列前按记忆补缺，只取当前引擎（或保留的 youtube/shared）的条目；整批完成的行和 `retranslateLine` 的结果写入记忆。流式半成品不写。
 - `reset` 与按 id 重译不读记忆。`items[]` 与 `zh` blob 的格式不变。
 - 已知缺口：单集删除或换 id 时，`tm:<id>` 行不随之删除或迁移（Rust 侧，后续期处理）。
 
@@ -110,6 +110,16 @@
 
 口径：「>16 字」「>32 字」「>9 字/秒」按 cue 的整条译文计算，不含空白，含标点；非语音 cue（[Music] 等）不计。
 半句：源 cue 不以 `. ? ! …` 结尾，且译文不以 `。？！…` 结尾。术语：词表中在样本里出现 ≥2 次的术语，所有出现都用同一译法（词表译法或保留原文）才算一致。
+
+### V.9 边转边译（期 4 已实现）
+
+- 模块：`liveTranslate.ts`（会话与队列）、`liveLines.ts`（拼句与接续，纯函数）、`translateQueue.ts`（排序、占位窗口、跳转去抖，纯函数）、
+  `machinePlaceholder.ts`（机翻占位）、`cueTrack.ts`（转写中与转写后同一套显示）。测试：`node src/lib/translateQueue.test.ts`、`node src/lib/liveLines.test.ts`。
+- 与 V.4 的差异：目标链路尚无词级对齐（期 2），成句直接用 ASR 行。有标点的 ASR 结果不调模型，按 Rust `resegment` 的规则拼句，
+  保证存盘后的行与直播行文本相同、记忆直接命中；只有无标点结果才走 `sentenceChunk`。
+- 接续：边界不同的行按开始时间与全文拼接直播译文（`carryOver`）。Rust `clean` 改了文字的行（回声、滚动重叠）拿不到，照常重译。
+- 已知缺口：云端块并发时，播放头落在尚未返回的早块里显示空白而不是「识别中」（只比较已识别到的最远位置）；
+  直播 ctx 由前若干行生成，存盘后 `translateEpisode` 因 `basis` 含行数会再做一次 ctx。
 
 ---
 
