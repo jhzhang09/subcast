@@ -105,12 +105,31 @@ export function batchShape(provider?: Provider | null): { lines: number; chars: 
   return { lines: 32, chars: 3400, before: 3, after: 2 };
 }
 
+const SENTENCE_END = /[.?!。？！…]["'”’）)\]]*\s*$/;
+
+/** Batches of untranslated lines. A batch ends after a line that ends a sentence when one is within 25% past
+ *  the size limit (plan §3.6), so a sentence split over two lines is translated in one request. */
 export function batches(segments: Segment[], done: (string | null)[], shape = batchShape()): Batch[] {
   const out: Batch[] = [];
+  const maxLines = Math.ceil(shape.lines * 1.25), maxChars = shape.chars * 1.25;
+  /** Whether a sentence end comes within the stretch allowance, through consecutive untranslated lines. */
+  const endAhead = (from: number, lines: number, size: number) => {
+    for (let k = from; k < segments.length && done[k] == null && lines < maxLines; k++) {
+      size += segments[k].text.length; lines++;
+      if (size > maxChars) return false;
+      if (SENTENCE_END.test(segments[k].text)) return true;
+    }
+    return false;
+  };
   let cur: number[] = [], size = 0;
   segments.forEach((s, i) => {
     if (done[i] != null) return;
-    if (cur.length && (cur.length >= shape.lines || size + s.text.length > shape.chars || i !== cur[cur.length - 1] + 1)) { out.push({ ids: cur }); cur = []; size = 0; }
+    if (cur.length) {
+      const last = cur[cur.length - 1];
+      const full = cur.length >= shape.lines || size + s.text.length > shape.chars;
+      const stretch = full && !SENTENCE_END.test(segments[last].text) && endAhead(i, cur.length, size);
+      if (i !== last + 1 || (full && !stretch)) { out.push({ ids: cur }); cur = []; size = 0; }
+    }
     cur.push(i); size += s.text.length;
   });
   if (cur.length) out.push({ ids: cur });

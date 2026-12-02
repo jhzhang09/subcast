@@ -138,9 +138,27 @@ export function stopPolish(id: string) {
   patch("polishing", id, undefined);
 }
 
-/** Tier-1 fast repair: AI punctuation + semantic re-segmentation, preserving timestamps. */
+/** Episodes whose sentencing has started this session: auto-sentencing runs once, so a failed or still
+ *  unpunctuated result never loops back into another attempt. */
+const sentenced = new Set<string>();
+
+/** Raw auto captions (no punctuation, all lowercase, lines cut mid-phrase) are sentenced before their first
+ *  translation, so the translator gets whole sentences. Only when nothing is translated yet (an existing
+ *  translation is keyed by line and would be thrown away) and the user's model translates anyway. */
+async function sentenceFirst(ep: Episode, tr: Transcript, job: TranslationJob): Promise<boolean> {
+  // Sentencing replaces every line: translating now would be thrown away when it lands (it calls autoTranslate).
+  if (useJobs.getState().polishing[ep.id]) return true;
+  if (sentenced.has(ep.id) || tr.source === "youtube-auto-polished" || job.engine || job.items.some((x) => x != null)) return false;
+  const { needsSentencing } = await import("./sentencing");
+  if (!needsSentencing(tr.segments) || !(await llmReady("translate"))) return false;
+  void polishTranscript(ep, tr);
+  return true;
+}
+
+/** Sentencing: the model punctuates and picks line breaks; text and times are rebuilt from the source (sentencing.ts). */
 export async function polishTranscript(ep: Episode, tr: Transcript) {
   if (useJobs.getState().polishing[ep.id]) return;
+  sentenced.add(ep.id);
   const controller = new AbortController();
   polishControllers.set(ep.id, controller);
   patch("polishing", ep.id, { progress: 0.05 });
@@ -167,6 +185,8 @@ export async function polishTranscript(ep: Episode, tr: Transcript) {
   } catch (e) {
     if (!controller.signal.aborted) {
       useStore.getState().notify(rawErrorText(e));
+      // Auto-sentencing held the translation back: start it on the original lines.
+      autoTranslate(ep);
     }
   } finally {
     polishControllers.delete(ep.id);
@@ -552,9 +572,10 @@ export function autoTranslate(ep: Episode) {
   const t = useJobs.getState().transcripts[ep.id];
   const subMode = subtitleModeFor(useStore.getState().settings, ep);
   if (!t || subMode === "original" || !needsTranslation(t)) return;
-  void loadTranslation(ep.id, t.segments.length).then(() => {
+  void loadTranslation(ep.id, t.segments.length).then(async () => {
     const job = useJobs.getState().translations[ep.id];
     if (!job || job.running || job.error || job.items.every((x) => x != null)) return;
+    if (await sentenceFirst(ep, t, job)) return;
     void translateEpisode(ep, t).catch((e) => patch("translations", ep.id, { ...useJobs.getState().translations[ep.id], running: false, error: rawErrorText(e) }));
   });
 }
