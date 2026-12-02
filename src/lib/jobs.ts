@@ -3,7 +3,8 @@ import { asrLog } from "./playbackLog";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api, rawErrorText, type AsrEvent, type CloudAsr, type Episode, type Provider, type Segment, type Transcript } from "./api";
-import { batches, batchShape, makeEpisodeContext, translateBatch, type Batch, type EpisodeContext } from "./ai";
+import { batches, batchShape, makeEpisodeContext, PROMPT_VERSION, translateBatch, type Batch, type EpisodeContext } from "./ai";
+import { applyShowGlossary, knownTermsFor, loadShowGlossary, recordShowGlossary } from "./showGlossary";
 import { isChinese } from "./format";
 import { lang, t, targetZh } from "./i18n";
 import { isUntranslated } from "./translationCheck";
@@ -235,22 +236,27 @@ const RATE_LIMIT = /太频繁|429|rate.?limit|overload|繁忙|busy/i;
 const FATAL = /API Key|权限|不存在|连不上|网络|余额|insufficient/i;
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((res) => { const t = window.setTimeout(res, ms); signal?.addEventListener("abort", () => { window.clearTimeout(t); res(); }); });
 
-/** The episode's summary and glossary for translation (blob "ctx"), made once per model and notes; the user's own
- *  terms are kept when it is remade. Null when it can't be made: translation goes on without it. */
+/** The episode's summary and glossary for translation (blob "ctx"), made once per model, notes and prompt version;
+ *  the user's own terms are kept when it is remade. Known show terms (blob "show-ctx") go in as hints and into the
+ *  result, and the result goes back into the show glossary. Null when it can't be made: translation goes on without it. */
 export async function episodeContext(ep: Episode, t: Transcript, provider: Provider, signal?: AbortSignal): Promise<EpisodeContext | null> {
   const notes = useStore.getState().settings.useShowNotes ? ((await api.fullNotes(ep.id).catch(() => null)) ?? ep.notes ?? "") : "";
-  const basis = `${provider.model}|${ep.title}|${notes.length}|${t.segments.length}|${targetZh()}`;
+  const basis = `${provider.model}|${ep.title}|${notes.length}|${t.segments.length}|${targetZh()}|p${PROMPT_VERSION}`;
   let old: EpisodeContext | null = null;
   try { const raw = await api.getBlob(ep.id, "ctx"); old = raw ? JSON.parse(raw) : null; } catch { old = null; }
   if (old?.basis === basis) return old;
   try {
-    const made = await makeEpisodeContext(provider, { title: ep.title, show: ep.showTitle ?? "", notes, segments: t.segments, signal });
+    const show = await loadShowGlossary(ep.showId);
+    const said = `${t.segments.map((s) => s.text).join("\n")}\n${notes}`;
+    const knownTerms = knownTermsFor(show, said);
+    const made = await makeEpisodeContext(provider, { title: ep.title, show: ep.showTitle ?? "", notes, segments: t.segments, knownTerms, signal });
     if (!made) return old;
     const mine = (old?.terms ?? []).filter((x) => x.user);
-    made.terms = [...mine, ...made.terms.filter((x) => !mine.some((m) => m.src.toLowerCase() === x.src.toLowerCase()))].slice(0, 30);
-    made.basis = basis;
-    await api.setBlob(ep.id, "ctx", JSON.stringify(made));
-    return made;
+    made.terms = [...mine, ...made.terms.filter((x) => !mine.some((m) => m.src.toLowerCase() === x.src.toLowerCase()))];
+    const ctx: EpisodeContext = { ...applyShowGlossary(made, knownTerms, show, said), basis };
+    await api.setBlob(ep.id, "ctx", JSON.stringify(ctx));
+    void recordShowGlossary(ep.showId, ep.id, ctx);
+    return ctx;
   } catch { return old; }
 }
 

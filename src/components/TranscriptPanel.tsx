@@ -12,6 +12,7 @@ import { isKeyError } from "../lib/tts";
 import { startZhRead, stopZhRead, useZhRead } from "../lib/zhRead";
 import { SubtitleExport } from "./SubtitleExport";
 import type { EpisodeContext } from "../lib/ai";
+import { recordShowGlossary } from "../lib/showGlossary";
 import { CassetteArt, FlatLineArt, NightNote, TrayArt, WaveToTextArt } from "./Illustrations";
 import { bytes } from "../lib/offline";
 import { api, browserLocked, errorText, isBotCheck, needsBrowserAccess, rawErrorText, signInExpired, type Episode, type ModelInfo, type Segment } from "../lib/api";
@@ -1167,7 +1168,7 @@ function Glossary({ ep, onRetranslate, onClose }: { ep: Episode; onRetranslate: 
   const setOpen = (v: boolean) => { setOpenRaw(v); if (!v) onClose(); };
   useEffect(() => { void load(); }, []);
   const [ctx, setCtx] = useState<EpisodeContext | null>(null);
-  const [rows, setRows] = useState<{ src: string; zh: string; user?: boolean }[]>([]);
+  const [rows, setRows] = useState<{ src: string; zh: string; meaning?: string; user?: boolean }[]>([]);
   useLang((s) => s.lang);
   const load = async () => {
     let c: EpisodeContext | null = null;
@@ -1175,9 +1176,10 @@ function Glossary({ ep, onRetranslate, onClose }: { ep: Episode; onRetranslate: 
     setCtx(c); setRows(c?.terms ?? []); setOpen(true);
   };
   const save = async (andRetranslate: boolean) => {
-    const terms = rows.map((r) => ({ src: r.src.trim(), zh: r.zh.trim(), user: true })).filter((r) => r.src && r.zh);
+    const terms = rows.map((r) => ({ src: r.src.trim(), zh: r.zh.trim(), ...(r.meaning ? { meaning: r.meaning } : {}), user: true })).filter((r) => r.src && r.zh);
     const next: EpisodeContext = { summary: ctx?.summary ?? "", speakers: ctx?.speakers ?? [], terms, basis: ctx?.basis };
     await api.setBlob(ep.id, "ctx", JSON.stringify(next));
+    void recordShowGlossary(ep.showId, ep.id, next);
     setOpen(false);
     if (andRetranslate) onRetranslate();
   };

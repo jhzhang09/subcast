@@ -43,6 +43,11 @@
   - 没有指纹的字幕（0.3.0 以前共享的、节目方自带的）由用户在字幕栏「…」里点「重新自动对齐」：每 120 秒截 24 秒，拼成一个文件让本机模型识别一次，按 4 词一组到字幕里找位置，偏移跳变处再加密探测。也可以边听边点一句手动对齐。
   - 时间映射只在播放器里用（`src/lib/timemap.ts`：`track` 把播放器时钟换成字幕时间，`seek` 反过来）。字幕、译文、生词本跳转、导读时间戳都不用改；进度条按播放器自己的时钟。只在你的音频里有的片段（多半是广告）会提示，可选自动跳过。
 - **翻译**：沿用乔木剪藏的分批策略（≤6 段/3500 字，邻近上下文，JSON 输出 + 块格式兜底）。
+  - 术语分两层。单期 blob `ctx`（`jobs.ts::episodeContext`）存摘要、说话人、术语（可带一句词义 `meaning`）。节目级 blob `show-ctx`（键为节目 id，`src/lib/showGlossary.ts`）合并各期术语：用户术语优先，出现期数多者优先，上限 60 条。
+  - 新一期生成 ctx 时，本期提到的节目术语作为 `knownTerms` 传给模型，模型只补新词；结果再合并回 `show-ctx`。
+  - `show-ctx` 也是 ASR 热词来源：`asr_context::hotwords` 依次取单期术语、单期说话人、节目术语、节目说话人，去重、去逗号，上限 60 个。Qwen3 用 `--hotwords`，豆包用 `corpus.context`。
+  - 提示词版本 `ai.ts::PROMPT_VERSION` 写进 ctx 的 `basis`，改版即重做 ctx。
+  - 前缀缓存：每期翻译 system 逐字节不变（DeepSeek/OpenAI 自动缓存）。Anthropic 下 system 足够长时带 `cache_control`。`llm.rs` 把每次回复的缓存读写 token 打到 stderr（`llm usage …`）。
 - **问答**：整集带时间戳文稿直接进上下文（主流模型 128k+ 足够一集）；超长时按章节检索。回答要求以 `[mm:ss]` 引用，前端渲染为可点击跳转。
 
 ## 复用自 qiaomu-clipper（MIT）

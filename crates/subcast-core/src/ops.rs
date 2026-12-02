@@ -2035,13 +2035,12 @@ fn build_asr_context(ctx: &CoreCtx, ep: &Episode, language: &str) -> asr::AsrCon
     } else {
         asr_context::Meta::default()
     };
+    // Episode glossary first, then the show glossary (blob "show-ctx" under the show id, see src/lib/showGlossary.ts).
     let hotwords: Vec<String> = if use_notes {
-        db::get_blob(&ctx.db.lock(), &ep.id, "ctx")
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .map(|v| v["terms"].as_array().into_iter().flatten().filter_map(|t| t["src"].as_str().map(str::to_string)).collect())
-            .unwrap_or_default()
+        let conn = ctx.db.lock();
+        let episode_ctx = db::get_blob(&conn, &ep.id, "ctx").ok().flatten();
+        let show_ctx = db::get_blob(&conn, &ep.show_id, "show-ctx").ok().flatten();
+        asr_context::hotwords(episode_ctx.as_deref(), show_ctx.as_deref())
     } else {
         vec![]
     };
