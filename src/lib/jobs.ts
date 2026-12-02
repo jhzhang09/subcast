@@ -1,4 +1,13 @@
-// Long-running work that outlives any one screen: transcription and translation of an episode.
+/**
+ * [INPUT]: depends on api (transcribe, blobs, translateTexts); ai.ts for batches and translateBatch; translationMemory.ts;
+ *          translateQueue.ts for playhead order and seek settling; liveTranslate.ts for translation while transcribing;
+ *          machinePlaceholder.ts (started with the listeners); ../store for the player and settings
+ * [OUTPUT]: exports useJobs and the long-running jobs: startJobListeners, loadTranscript, generateTranscript, polishTranscript,
+ *           translateEpisode, retranslateLine, autoTranslate, episodeContext, llmReady, concurrency, RATE_LIMIT/FATAL
+ * [POS]: the job layer of src/lib: work that outlives any one screen (transcription and translation of an episode).
+ *        The only writer of items[] and the translation memory's whole-episode entries; liveTranslate.ts writes live ones.
+ * [PROTOCOL]: Update this header on change, then check CLAUDE.md
+ */
 import { asrLog } from "./playbackLog";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
@@ -11,6 +20,9 @@ import { isUntranslated } from "./translationCheck";
 import { providerFor, useStore } from "../store";
 import { subtitleModeFor } from "./settings";
 import { refreshSaved } from "./offline";
+import { beginLive, feedLive, finishLive, stopLive } from "./liveTranslate";
+import { startPlaceholders } from "./machinePlaceholder";
+import { nearestBatch, Playhead, splitAtPlayhead } from "./translateQueue";
 import { configureMemory, fillFromMemory, flush as flushMemory, importItems, put as remember, putMany as rememberMany } from "./translationMemory";
 
 // Messages and errors are kept as the backend wrote them (so they can be matched) and translated with tr() where shown.
@@ -44,6 +56,7 @@ let listening = false;
 export function startJobListeners() {
   if (listening) return;
   listening = true;
+  startPlaceholders();
   listen<AsrEvent>("asr", ({ payload: p }) => {
     const job = useJobs.getState().asr[p.episodeId] ?? { stage: "download", progress: 0, live: [] };
     // Cloud chunks run in parallel and finish in any order: keep the live lines in time order.
@@ -53,6 +66,7 @@ export function startJobListeners() {
         ? [...job.live, seg].sort((a, b) => a.start - b.start)
         : [...job.live, seg];
       patch("asr", p.episodeId, { ...job, live });
+      feedLive(p.episodeId, live);
       asrLog.line(p.episodeId);
     }
     else patch("asr", p.episodeId, { ...job, stage: p.stage as AsrJob["stage"], progress: p.progress, message: p.message ?? undefined });
@@ -103,12 +117,16 @@ export async function generateTranscript(
   opts?: { skipShared?: boolean; cloud?: CloudAsr },
 ) {
   patch("asr", ep.id, { stage: "download", progress: 0, live: [] });
+  beginLive(ep, language);
   asrLog.start(ep.id, ep.title);
   try {
     const { settings } = useStore.getState();
     const cloud = opts && "cloud" in opts ? opts.cloud : (settings.asrEngine !== "local" ? settings.cloudAsr[settings.asrEngine] : undefined);
-    const t = await api.transcribe(ep.id, model, language, cloud, opts?.skipShared ?? false);
+    let t = await api.transcribe(ep.id, model, language, cloud, opts?.skipShared ?? false);
     asrLog.done(ep.id, `${t.source}${cloud ? "" : `:${model}`}`);
+    // Lines translated while it transcribed go into the memory under the saved lines, so nothing is asked twice.
+    const sentencedLive = await finishLive(ep.id, t).catch(() => null);
+    if (sentencedLive) t = await adoptLiveSentencing(ep, t, sentencedLive);
     stopTranslation(ep.id);
     useJobs.setState((s) => {
       const translations = { ...s.translations };
@@ -125,6 +143,7 @@ export async function generateTranscript(
     autoTranslate(ep);
   } catch (e) {
     const job = useJobs.getState().asr[ep.id];
+    stopLive(ep.id);
     asrLog.fail(ep.id, rawErrorText(e));
     patch("asr", ep.id, { ...(job ?? { live: [], progress: 0 }), stage: "error", message: rawErrorText(e) });
   }
@@ -153,6 +172,20 @@ async function sentenceFirst(ep: Episode, tr: Transcript, job: TranslationJob): 
   if (!needsSentencing(tr.segments) || !(await llmReady("translate"))) return false;
   void polishTranscript(ep, tr);
   return true;
+}
+
+/** Live sentencing (liveTranslate.ts) covered the whole saved text: its lines become the transcript, so sentencing
+ *  isn't done again and the lines translated live keep their translations. The ASR record survives the save. */
+async function adoptLiveSentencing(ep: Episode, tr: Transcript, segments: Segment[]): Promise<Transcript> {
+  try {
+    const meta = await api.getBlob(ep.id, "asr-meta");
+    const saved = await api.saveTranscript(ep.id, tr.source, tr.language, segments);
+    if (meta) await api.setBlob(ep.id, "asr-meta", meta);
+    sentenced.add(ep.id);
+    return saved;
+  } catch {
+    return tr;
+  }
 }
 
 /** Sentencing: the model punctuates and picks line breaks; text and times are rebuilt from the source (sentencing.ts). */
@@ -252,7 +285,7 @@ export async function llmReady(use: "chat" | "guide" | "translate"): Promise<boo
 }
 
 /** How many requests at once, by provider. Adaptive: halved on a rate limit, grown back after a run of successes. */
-function concurrency(p?: Provider | null): { start: number; max: number } {
+export function concurrency(p?: Provider | null): { start: number; max: number } {
   if (!p) return { start: 4, max: 8 };
   if (p.group === "local" && p.id !== "magpie") return { start: 2, max: 2 };
   if (p.protocol === "cli") return { start: 2, max: 3 };
@@ -266,8 +299,8 @@ function concurrency(p?: Provider | null): { start: number; max: number } {
   return { start: 4, max: 8 };
 }
 
-const RATE_LIMIT = /太频繁|429|rate.?limit|overload|繁忙|busy/i;
-const FATAL = /API Key|权限|不存在|连不上|网络|余额|insufficient/i;
+export const RATE_LIMIT = /太频繁|429|rate.?limit|overload|繁忙|busy/i;
+export const FATAL = /API Key|权限|不存在|连不上|网络|余额|insufficient/i;
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((res) => { const t = window.setTimeout(res, ms); signal?.addEventListener("abort", () => { window.clearTimeout(t); res(); }); });
 
 /** The episode's summary and glossary for translation (blob "ctx"), made once per model, notes and prompt version;
@@ -367,46 +400,27 @@ export async function translateEpisode(
     : items.map((x, i) => (isUntranslated(tr.segments[i].text, x) ? null : x));
   const queue = batches(tr.segments, doneMask, engine === "llm" ? batchShape(provider) : undefined);
 
+  // The playhead the queue is ordered by: it follows playback, and after a seek it moves once the seeking has
+  // settled for 200 ms (translateQueue.ts), when the batch under the new position is split into a micro-batch.
+  const playheadNow = () => { const s = useStore.getState(); return s.current?.id === ep.id ? s.time : 0; };
+  const playhead = new Playhead(playheadNow(), (at) => {
+    if (!signal.aborted && !firstMicroBatch) { firstMicroBatch = splitAtPlayhead(queue, tr.segments, at); pumpNow(); }
+  });
+  const unwatch = useStore.subscribe((s, prev) => {
+    if (s.current?.id === ep.id && (s.time !== prev.time || s.current !== prev.current)) playhead.observe(s.time, performance.now(), s.settings.playbackRate);
+  });
   // Split the batch nearest the current playhead into a fast 12-line micro-batch so on-screen lines translate in ~1s.
-  let firstMicroBatch: Batch | null = null;
-  if (queue.length > 0 && !targeted) {
-    const s = useStore.getState();
-    const now = s.current?.id === ep.id ? s.time : 0;
-    let bestIdx = 0, bestCost = Infinity;
-    queue.forEach((b, i) => {
-      const at = tr.segments[b.ids[0]].start, end = tr.segments[b.ids[b.ids.length - 1]].end;
-      const cost = end < now ? (now - end) * 2 : Math.max(0, at - now);
-      if (cost < bestCost) { bestCost = cost; bestIdx = i; }
-    });
-    const nearest = queue[bestIdx];
-    if (nearest.ids.length > 14) {
-      queue.splice(bestIdx, 1);
-      const pivotRaw = nearest.ids.findIndex((id) => tr.segments[id].end >= now);
-      const pivot = pivotRaw >= 0 ? pivotRaw : 0;
-      const microEnd = Math.min(nearest.ids.length, pivot + 12);
-      firstMicroBatch = { ids: nearest.ids.slice(pivot, microEnd) };
-      if (pivot > 0) queue.push({ ids: nearest.ids.slice(0, pivot) });
-      if (microEnd < nearest.ids.length) queue.push({ ids: nearest.ids.slice(microEnd) });
-    }
-  }
+  let firstMicroBatch: Batch | null = targeted ? null : splitAtPlayhead(queue, tr.segments, playhead.settled);
 
   const tries = new Map<number, number>();
-  // The batch nearest to where the listener is (ahead of the playhead counts double), so the lines on screen
-  // come first; a seek changes the order at once.
+  // The batch nearest to where the listener is (ahead of the playhead counts double), so the lines on screen come first.
   const next = (): Batch | undefined => {
     if (firstMicroBatch) {
       const b = firstMicroBatch;
       firstMicroBatch = null;
       return b;
     }
-    const s = useStore.getState();
-    const now = s.current?.id === ep.id ? s.time : 0;
-    let best = -1, bestCost = Infinity;
-    queue.forEach((b, i) => {
-      const at = tr.segments[b.ids[0]].start, end = tr.segments[b.ids[b.ids.length - 1]].end;
-      const cost = end < now ? (now - end) * 2 : Math.max(0, at - now);
-      if (cost < bestCost) { bestCost = cost; best = i; }
-    });
+    const best = nearestBatch(queue, tr.segments, playhead.settled);
     return best < 0 ? undefined : queue.splice(best, 1)[0];
   };
   const limits = engine === "google" ? { start: 4, max: 4 } : concurrency(provider);
@@ -501,6 +515,8 @@ export async function translateEpisode(
     pump();
   });
   window.clearTimeout(ctxTimer);
+  unwatch();
+  playhead.dispose();
   controllers.delete(ep.id);
   const final = useJobs.getState().translations[ep.id];
   await api.setBlob(ep.id, "zh", JSON.stringify(final.items));
