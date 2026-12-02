@@ -1498,7 +1498,7 @@ async fn run_crispasr_one(bin: &Path, model: &Path, wav: &Path, offset: f64, sam
 
 /// One CrispASR run over a WAV: its JSON output (full JSON, with word times, when `aligner` is given).
 #[allow(clippy::too_many_arguments)]
-async fn crispasr_json(bin: &Path, model: &Path, wav: &Path, language: &str, ctx: &AsrContext, aligner: Option<&Path>, cancel: &AtomicBool, on_progress: &mut impl FnMut(f64)) -> Result<serde_json::Value> {
+pub(crate) async fn crispasr_json(bin: &Path, model: &Path, wav: &Path, language: &str, ctx: &AsrContext, aligner: Option<&Path>, cancel: &AtomicBool, on_progress: &mut impl FnMut(f64)) -> Result<serde_json::Value> {
     let out = wav.with_extension("");
     if cfg!(windows) { place_runtime(bin); }
     let mut cmd = tokio::process::Command::new(bin);
