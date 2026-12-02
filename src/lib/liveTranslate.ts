@@ -99,6 +99,8 @@ class Session {
   active = 0;
   limit = 2;
   limited = 0;
+  /** A fatal error (no key, no balance, no network): no more requests; machine placeholders still fill in. */
+  halted = false;
   closing = false;
   ready: Promise<void>;
   heard = 0;
@@ -248,7 +250,7 @@ class Session {
   }
 
   pump() {
-    if (!this.translate || this.closing || this.ctrl.signal.aborted || this.mode === "wait" || this.listeningElsewhere()) return;
+    if (!this.translate || this.halted || this.closing || this.ctrl.signal.aborted || this.mode === "wait" || this.listeningElsewhere()) return;
     const shape = this.engine === "llm"
       ? { ...batchShape(this.provider), lines: Math.min(16, batchShape(this.provider).lines) }
       : { lines: 16, chars: 3000, before: 0, after: 0 };
@@ -272,7 +274,9 @@ class Session {
     this.active++;
     void this.run(segs, b).finally(() => {
       this.active--;
-      keys.forEach((k) => this.inflight.delete(k));
+      // Streamed halves of lines that didn't come back whole are dropped (the placeholder shows again).
+      keys.forEach((k) => { this.inflight.delete(k); if (!this.zh.has(k)) this.partial.delete(k); });
+      this.publish();
       this.pump();
     });
   }
@@ -320,7 +324,7 @@ class Session {
         return;
       }
       // No key, no balance, no network: stop here; the whole-episode job reports it after the transcription.
-      if (FATAL.test(msg) || RATE_LIMIT.test(msg)) { this.translate = false; return; }
+      if (FATAL.test(msg) || RATE_LIMIT.test(msg)) { this.halted = true; return; }
       for (const id of b.ids) { const k = keyOf(segs[id].text); this.tries.set(k, (this.tries.get(k) ?? 0) + 1); }
     }
   }
