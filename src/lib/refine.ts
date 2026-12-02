@@ -183,7 +183,7 @@ export function findInconsistent(lines: { id: number; src: string; zh: string }[
 // gets copied (plan §4.9). `brief` is ai.ts contextBlock: the same bytes for every request of an episode.
 
 type Variant = "zh-CN" | "zh-TW";
-const variantName = (v: Variant) => (v === "zh-TW" ? "Traditional Chinese (繁體中文)" : "Simplified Chinese");
+const variantName = (v: Variant) => (v === "zh-TW" ? "Traditional Chinese (繁體中文)" : "Simplified Chinese"); // i18n-ignore
 const pick = (v: Variant, cn: string, tw: string) => (v === "zh-TW" ? tw : cn);
 
 // i18n-ignore-start (prompts sent to the model)
@@ -271,15 +271,24 @@ export interface RefineOptions {
   maxCps?: number;
 }
 
-export interface SceneStats { rewritten: number; flagged: number; revised: number; trimmed: number; rejected: number }
+export interface SceneStats {
+  rewritten: number; flagged: number; revised: number; trimmed: number; rejected: number;
+  /** Messages of requests that failed (the scene kept what it had). */
+  errors: string[];
+}
+const newStats = (): SceneStats => ({ rewritten: 0, flagged: 0, revised: 0, trimmed: 0, rejected: 0, errors: [] });
 
 const flat = (s: string) => s.replace(/\r?\n/g, " ").trim();
 const orig = (l: RefineLine) => `${l.speaker ? `[${l.speaker}] ` : ""}${flat(l.src)}`;
 
-/** Runs a request; a failure other than cancelling counts as "no answer", so the scene keeps what it has. */
-async function tryAsk(ask: RefineAsk, role: "writer" | "reviewer", system: string, user: string, signal?: AbortSignal): Promise<string | null> {
+/** Runs a request; a failure other than cancelling counts as "no answer" (noted in stats), so the scene keeps what it has. */
+async function tryAsk(ask: RefineAsk, role: "writer" | "reviewer", system: string, user: string, stats: SceneStats, signal?: AbortSignal): Promise<string | null> {
   try { return await ask(role, system, user, signal); }
-  catch (e) { if (signal?.aborted) throw e; return null; }
+  catch (e) {
+    if (signal?.aborted) throw e;
+    stats.errors.push(e instanceof Error ? e.message : String(e));
+    return null;
+  }
 }
 
 /** Takes each parsed line that passes checkCandidate against `base`; returns the ids that changed. */
@@ -298,23 +307,26 @@ function accept(lines: RefineLine[], cur: Map<number, string>, got: Map<number, 
 }
 
 /** Refines one scene: expressive rewrite of the drafts, critic → revise (≤ rounds), then display fit. Returns the
- *  final text of every line given (unchanged lines keep their draft) and what happened. Only cancelling throws. */
-export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: RefineOptions): Promise<{ out: Map<number, string>; stats: SceneStats }> {
-  const stats: SceneStats = { rewritten: 0, flagged: 0, revised: 0, trimmed: 0, rejected: 0 };
+ *  final text of every line given (unchanged lines keep their draft) and what happened. `ok` is false when the
+ *  rewrite or the first review got no answer: the scene is not refined yet and should be tried again later.
+ *  Only cancelling throws. */
+export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: RefineOptions): Promise<{ out: Map<number, string>; stats: SceneStats; ok: boolean }> {
+  const stats = newStats();
   const cur = new Map(lines.map((l) => [l.id, l.draft.trim()]));
   const ids = lines.map((l) => l.id);
   const byId = new Map(lines.map((l) => [l.id, l]));
-  if (!lines.length) return { out: cur, stats };
+  if (!lines.length) return { out: cur, stats, ok: true };
 
   // (a) expressive rewrite of the whole scene
-  const rewrite = await tryAsk(ask, "writer", REWRITE_SYSTEM(o.variant, o.brief), lines.map((l) => `${l.id}|ORIG: ${orig(l)} || DRAFT: ${cur.get(l.id)}`).join("\n"), o.signal);
-  if (rewrite) stats.rewritten = accept(lines, cur, parseLineProtocol(rewrite, ids), stats).length;
+  const rewrite = await tryAsk(ask, "writer", REWRITE_SYSTEM(o.variant, o.brief), lines.map((l) => `${l.id}|ORIG: ${orig(l)} || DRAFT: ${cur.get(l.id)}`).join("\n"), stats, o.signal);
+  if (!rewrite) return { out: cur, stats, ok: false };
+  stats.rewritten = accept(lines, cur, parseLineProtocol(rewrite, ids), stats).length;
 
   // (b)+(c) critic, then revise the flagged lines with its notes; the next round reviews only what changed
   let review = ids;
   for (let round = 0; round < (o.rounds ?? REFINE.rounds) && review.length; round++) {
-    const answer = await tryAsk(ask, "reviewer", CRITIC_SYSTEM(o.variant, o.brief), review.map((id) => `${id}|ORIG: ${orig(byId.get(id)!)} || ZH: ${cur.get(id)}`).join("\n"), o.signal);
-    if (!answer) break;
+    const answer = await tryAsk(ask, "reviewer", CRITIC_SYSTEM(o.variant, o.brief), review.map((id) => `${id}|ORIG: ${orig(byId.get(id)!)} || ZH: ${cur.get(id)}`).join("\n"), stats, o.signal);
+    if (!answer) { if (round === 0) return { out: cur, stats, ok: false }; break; }
     const flags = parseCritic(answer, review);
     if (!flags.size) break;
     stats.flagged += flags.size;
@@ -322,7 +334,7 @@ export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: Refine
     const fixed = await tryAsk(ask, "writer", REVISE_SYSTEM(o.variant, o.brief), flagged.map((l) => {
       const f = flags.get(l.id)!;
       return `${l.id}|ORIG: ${orig(l)} || ZH: ${cur.get(l.id)} || NOTE: ${f.category}${f.note ? `: ${flat(f.note)}` : ""}`;
-    }).join("\n"), o.signal);
+    }).join("\n"), stats, o.signal);
     if (!fixed) break;
     review = accept(flagged, cur, parseLineProtocol(fixed, flagged.map((l) => l.id)), stats);
     stats.revised += review.length;
@@ -333,7 +345,7 @@ export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: Refine
   const slow = lines.filter((l) => overSpeed(cur.get(l.id)!, l.end - l.start, cps));
   if (slow.length) {
     const max = (l: RefineLine) => Math.max(4, Math.floor(cps * (l.end - l.start)));
-    const trimmed = await tryAsk(ask, "writer", TRIM_SYSTEM(o.variant), slow.map((l) => `${l.id}|MAX: ${max(l)} || ORIG: ${orig(l)} || ZH: ${cur.get(l.id)}`).join("\n"), o.signal);
+    const trimmed = await tryAsk(ask, "writer", TRIM_SYSTEM(o.variant), slow.map((l) => `${l.id}|MAX: ${max(l)} || ORIG: ${orig(l)} || ZH: ${cur.get(l.id)}`).join("\n"), stats, o.signal);
     if (trimmed) {
       const shorter = new Map<number, string>();
       for (const [id, c] of parseLineProtocol(trimmed, slow.map((l) => l.id))) {
@@ -341,13 +353,13 @@ export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: Refine
         if (displayLength(c) < displayLength(base) && !checkCandidate(l.src, base, c)) shorter.set(id, c.trim());
       }
       if (shorter.size) {
-        const verdict = await tryAsk(ask, "reviewer", VERIFY_SYSTEM(o.variant), [...shorter].map(([id, c]) => `${id}|LONG: ${cur.get(id)} || SHORT: ${c}`).join("\n"), o.signal);
+        const verdict = await tryAsk(ask, "reviewer", VERIFY_SYSTEM(o.variant), [...shorter].map(([id, c]) => `${id}|LONG: ${cur.get(id)} || SHORT: ${c}`).join("\n"), stats, o.signal);
         const ok = verdict ? parseCritic(verdict, [...shorter.keys()]) : new Map<number, Flag>();
         for (const [id, c] of shorter) if (ok.get(id)?.category === "ok") { cur.set(id, c); stats.trimmed++; }
       }
     }
   }
-  return { out: cur, stats };
+  return { out: cur, stats, ok: true };
 }
 
 /** Episode-wide consistency (§4.4): lines whose term or name rendering departs from ctx are fixed in one request.
@@ -358,11 +370,11 @@ export async function consistencyPass(lines: RefineLine[], ask: RefineAsk, o: Re
   const notes = new Map<number, TermIssue[]>();
   for (const x of issues) notes.set(x.id, [...(notes.get(x.id) ?? []), x]);
   const todo = lines.filter((l) => notes.has(l.id));
+  const stats = newStats();
   const answer = await tryAsk(ask, "writer", REVISE_SYSTEM(o.variant, o.brief), todo.map((l) =>
-    `${l.id}|ORIG: ${orig(l)} || ZH: ${l.draft.trim()} || NOTE: ${notes.get(l.id)!.map((x) => termNote(o.variant, x.term, x.want)).join("; ")}`).join("\n"), o.signal);
+    `${l.id}|ORIG: ${orig(l)} || ZH: ${l.draft.trim()} || NOTE: ${notes.get(l.id)!.map((x) => termNote(o.variant, x.term, x.want)).join("; ")}`).join("\n"), stats, o.signal);
   if (!answer) return new Map();
   const cur = new Map(todo.map((l) => [l.id, l.draft.trim()]));
-  const stats: SceneStats = { rewritten: 0, flagged: 0, revised: 0, trimmed: 0, rejected: 0 };
   const changed = accept(todo, cur, parseLineProtocol(answer, todo.map((l) => l.id)), stats, (l, c) => notes.get(l.id)!.every((x) => renders(c, x.want)));
   return new Map(changed.map((id) => [id, cur.get(id)!]));
 }

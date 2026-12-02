@@ -144,7 +144,8 @@ test("a scene is rewritten, reviewed, revised and checked", async () => {
     "You are a strict reviewer": (user) => (user.includes("我会押注它") ? "2|accuracy|漏了否定" : "OK"),
     "You fix": "2|这事我可不敢打包票。",
   }, log);
-  const { out, stats } = await refineScene(lines, ask, { variant: "zh-CN", brief: "" });
+  const { out, stats, ok } = await refineScene(lines, ask, { variant: "zh-CN", brief: "" });
+  assert.equal(ok, true);
   assert.equal(out.get(1), "这事行不通。");
   assert.equal(out.get(2), "这事我可不敢打包票。");
   assert.equal(out.get(3), "我们有3个报价。");
@@ -156,8 +157,10 @@ test("a scene is rewritten, reviewed, revised and checked", async () => {
 test("a failed request keeps the drafts; cancelling throws", async () => {
   const lines = [line(1, "Hello there, friend.", "你好，朋友。")];
   const failing: RefineAsk = async () => { throw new Error("HTTP 500"); };
-  const { out } = await refineScene(lines, failing, { variant: "zh-CN", brief: "" });
+  const { out, ok, stats } = await refineScene(lines, failing, { variant: "zh-CN", brief: "" });
   assert.equal(out.get(1), "你好，朋友。");
+  assert.equal(ok, false);
+  assert.deepEqual(stats.errors, ["HTTP 500"]);
   const ctrl = new AbortController();
   ctrl.abort();
   const aborted: RefineAsk = async () => { throw new Error("aborted"); };

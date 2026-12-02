@@ -2749,6 +2749,21 @@ const dict: Record<string, string> = {
   "音频与本地流媒体代理全面加固：修复代理热切换与音频过期续链、优化停顿自愈与单集缓存清理、降低无特效 Web Audio 内存占用": "Hardened audio playback & local streaming proxy: fixed proxy hot-switching and expired audio URL renewal, improved stall recovery and single-episode cache clearing, and reduced idle Web Audio overhead",
   "YouTube 视频播放提速与稳定增强：支持 HLS/原生直连快路径与纯音频兜底、同名播客与视频孪生声纹对齐，以及设置页一键播放诊断日志": "Faster, more reliable YouTube video playback: HLS/native direct fast paths with audio-only fallback, twin podcast-video voiceprint alignment, and one-click playback diagnostics in Settings",
   "修复 YouTube 字幕断句重切与重复滚动行、WebVTT/SRV3 逐词时间、多语种静音幻觉过滤、HLS 首帧卡顿、双倍偏移跳转与 Linux 视频解码依赖缺失": "Fixed YouTube caption re-segmentation and rolling duplicate lines, WebVTT/SRV3 word timings, multilingual silence hallucination filtering, HLS first-frame stalls, double-offset seeks, and missing Linux GStreamer video codecs",
+  "后台精修": "Background refine",
+  "不精修": "Off",
+  "边听边精修": "While you listen",
+  "精修与评审": "Refine & review",
+  "精修模型": "Refine model",
+  "评审模型": "Review model",
+  "跟随翻译模型": "Same as translation",
+  "跟随精修模型": "Same as refine",
+  "播放时在后台按段重写、评审、统一术语，改好的句子离开屏幕后再替换。比快速翻译多花几倍 token。": "While you play, each section is rewritten, reviewed and made consistent in the background; a refined line replaces the old one once it is off screen. Uses several times the tokens of fast translation.",
+  "只保留快速翻译的结果。": "Keeps the fast translation as it is.",
+  "精修": "Refined",
+  "精修 {done}/{total}": "Refining {done}/{total}",
+  "这一集的译文已在后台精修": "This episode's translation was refined in the background",
+  "精修已暂停，点一下继续": "Refining is paused. Click to resume",
+  "正在后台逐段精修译文，点一下暂停": "Refining the translation section by section in the background. Click to pause",
 };
 
 export default dict;

@@ -32,6 +32,7 @@ import { loadHighlights, previewEpisodeRange, useHighlights, type HighlightClip 
 import { HighlightsPanel, useClipWarm } from "./HighlightViews";
 import { addNote, removeNote, restoreNote, useNotes } from "../lib/notes";
 import { Tooltip } from "./Tooltip";
+import { pauseRefine, resumeRefine, useRefine } from "../lib/refineJob";
 import { openVideoClipDialog } from "./VideoClipDialog";
 import { recordFeatureUsed } from "../lib/launchTips";
 
@@ -264,6 +265,22 @@ export function useModelDownload(onDone: () => void) {
 
 /** Subtitle status and its action, below the tabs. Always keeps the primary controls (`left` & `right`) uncrowded;
  *  any active job text, progress bar, or action button drops cleanly into a secondary `.status-banner` row below. */
+/** The refine tier's state for this episode: a small tag beside the subtitle mode; click pauses or resumes. */
+function RefineBadge({ id }: { id: string }) {
+  const st = useRefine((s) => s[id]);
+  if (!st) return null;
+  const label = st.phase === "done" ? t("精修") : t("精修 {done}/{total}", { done: st.done, total: st.total });
+  const tip = st.phase === "done" ? t("这一集的译文已在后台精修") : st.phase === "paused" ? t("精修已暂停，点一下继续") : t("正在后台逐段精修译文，点一下暂停");
+  const toggle = st.phase === "running" ? () => pauseRefine(id) : st.phase === "paused" ? () => resumeRefine(id) : undefined;
+  return (
+    <Tooltip label={tip}>
+      <button type="button" className={`refine-tag ${st.phase}`} aria-label={tip} disabled={!toggle} onClick={toggle}>
+        <span className="dot" />{label}
+      </button>
+    </Tooltip>
+  );
+}
+
 function StatusLine({ left, text, spin, progress, action, right, title, wrapText }: {
   left?: React.ReactNode;
   text: React.ReactNode;
@@ -852,7 +869,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
     );
   }
   else if (badIds.length > 0) status = <StatusLine left={modeControl} text={source} action={<button className="btn primary sm" onClick={() => start()}>{t("翻译成中文")}</button>} right={searchBtn} />;
-  else status = <StatusLine left={modeControl} text="" title={`${source} · ${engineName}`} action={translation?.engine === "google" && canUpgrade ? <button className="btn ghost sm" onClick={() => start("llm", true)}>{t("用模型重译")}</button> : undefined} right={searchBtn} />;
+  else status = <StatusLine left={<>{modeControl}<RefineBadge id={ep.id} /></>} text="" title={`${source} · ${engineName}`} action={translation?.engine === "google" && canUpgrade ? <button className="btn ghost sm" onClick={() => start("llm", true)}>{t("用模型重译")}</button> : undefined} right={searchBtn} />;
 
   const visibleStart = virtual ? win.start : 0;
   const visibleEnd = virtual ? win.end : rows.length;
