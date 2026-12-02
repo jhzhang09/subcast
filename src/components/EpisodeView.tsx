@@ -23,7 +23,7 @@ import { DeepRead } from "./DeepRead";
 import { SkeletonEpisode } from "./Skeleton";
 import { PANEL, useLayout } from "../lib/layout";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, errorText, type Episode } from "../lib/api";
+import { api, errorText, type Episode, type Segment } from "../lib/api";
 import { date, duration, notesText } from "../lib/format";
 import { sameFeed, showName } from "../lib/picks";
 import { isZh, useZh, useZhParagraphs } from "../lib/zh";
@@ -53,6 +53,8 @@ import { setSubLift } from "../lib/reading";
 import { subtitleModeFor } from "../lib/settings";
 import { isUntranslated } from "../lib/translationCheck";
 import { activeIndex, TranscriptPanel } from "./TranscriptPanel";
+import { recognizing, useCueTrack } from "../lib/cueTrack";
+import { machineFor, usePlaceholders } from "../lib/machinePlaceholder";
 import { LearnText, WordCard, useSubCard, useSubtitleMarks, type LearnMarks } from "./Learn";
 import { burstFavorite, reducedMotion } from "../lib/motion";
 
@@ -106,23 +108,26 @@ function KaraokeText({ text }: { text: string }) {
 /** Audio episodes: the sentence being spoken, and the next one already there, faded, so reading runs ahead of
  *  the voice. Both are sentence pieces, not whole blocks, so it stays two short lines (four when bilingual). */
 function AudioSubtitles({ ep }: { ep: Episode }) {
-  const transcript = useJobs((s) => s.transcripts[ep.id]);
-  const items = useJobs((s) => s.translations[ep.id]?.items);
+  const track = useCueTrack(ep.id);
+  const items = track?.items;
+  const machine = usePlaceholders((s) => s[ep.id]);
   const mode = useStore((s) => subtitleModeFor(s.settings, ep));
   const origFirst = useStore((s) => s.settings.subtitleOrder === "orig-first");
   // Something only this audio has (an ad, most likely): say so instead of holding a line that isn't being said.
   const gapLeft = useStore((s) => (s.current?.id === ep.id && s.gapEnd && s.rawTime != null ? Math.ceil(s.gapEnd - s.rawTime) : 0));
-  const segs = transcript?.segments;
+  const segs = track?.segs;
   const livePos = useStore(useShallow((s) => {
-    if (!segs?.length) return { i: -1, k: 0 };
     const t = s.current?.id === ep.id ? s.time : ep.progress;
+    // Playback has caught up with the transcription: "识别中" once the last line has had its moment.
+    const wait = recognizing(track, t) && (!segs?.length || t > segs[segs.length - 1].end + 1.5);
+    if (!segs?.length || wait) return { i: -1, k: 0, wait };
     const i = Math.max(0, activeIndex(segs, t));
     const seg = segs[i];
-    if (!seg) return { i: -1, k: 0 };
+    if (!seg) return { i: -1, k: 0, wait };
     const progress = Math.min(1, Math.max(0, (t - seg.start) / Math.max(0.5, seg.end - seg.start)));
     const cjk = /[一-鿿]/.test(seg.text);
     const origPs = pieces(seg.text, cjk);
-    return { i, k: pieceIndex(origPs, progress) };
+    return { i, k: pieceIndex(origPs, progress), wait };
   }));
   const marks = useSubtitleMarks(ep.id);
   const { card, pick, close } = useSubCard(ep.id);
@@ -134,7 +139,7 @@ function AudioSubtitles({ ep }: { ep: Episode }) {
   const segStart = segs?.[pos.i]?.start ?? 0;
   const segEnd = segs?.[pos.i]?.end ?? 0;
   const segOrigText = segs?.[pos.i]?.text ?? "";
-  const segZhRaw = pos.i >= 0 ? items?.[pos.i] : undefined;
+  const segZhRaw = pos.i >= 0 ? items?.[pos.i] ?? machineFor(machine, segOrigText) : undefined;
   const isPlayingHere = useStore((s) => s.current?.id === ep.id && s.playing);
 
   useLayoutEffect(() => {
@@ -208,11 +213,16 @@ function AudioSubtitles({ ep }: { ep: Episode }) {
     return () => window.cancelAnimationFrame(raf);
   }, [ep.id, pos.i, pos.k, segStart, segEnd, segOrigText, segZhRaw, isPlayingHere, mode, origFirst, !!marks]);
 
-  if (!transcript || mode === "off") return null;
+  if (!track || mode === "off") return null;
   if (gapLeft > 0) return (
     <div className="asub asub-gap" aria-live="off">
       <p>{t("这一段只在你的音频里，多半是广告，{n} 秒后回到正文", { n: gapLeft })}</p>
       <button className="btn ghost sm" onClick={() => { const s = useStore.getState(); if (s.gapEnd) s.player?.seekRaw?.(s.gapEnd); }}>{t("跳过")}</button>
+    </div>
+  );
+  if (pos.wait) return (
+    <div className="asub" aria-live="off">
+      <div className="asub-line now single"><p className="sub-orig sub-wait">{t("识别中…")}</p></div>
     </div>
   );
   if (!segs?.length || pos.i < 0) return null;
@@ -221,25 +231,29 @@ function AudioSubtitles({ ep }: { ep: Episode }) {
   if (!seg) return null;
   const cjk = (x: string) => /[\u4e00-\u9fff]/.test(x);
   const origPs = pieces(seg.text, cjk(seg.text));
+  // A line without its translation yet shows the machine placeholder, greyed, until the model's arrives.
+  const zhOf = (s: Segment, raw: string | null | undefined) => raw && !isUntranslated(s.text, raw) ? raw : track.wantsZh ? machineFor(machine, s.text) : undefined;
   const zhRaw = items?.[i];
-  const zh = zhRaw && !isUntranslated(seg.text, zhRaw) ? zhRaw : undefined;
+  const zh = zhOf(seg, zhRaw);
+  const machineNow = !!zh && zh !== zhRaw;
   const zhPs = zh ? pieces(zh, true) : [];
   // The translation has its own pieces; the matching one is at the same share of the block.
   const kz = zhPs.length ? Math.min(zhPs.length - 1, Math.floor((k / origPs.length) * zhPs.length + 1e-9)) : 0;
   const nextSeg = segs[i + 1];
   const nextZhRaw = items?.[i + 1];
-  const nextZh = nextSeg && nextZhRaw && !isUntranslated(nextSeg.text, nextZhRaw) ? nextZhRaw : undefined;
-  const nowLine = { orig: origPs[k], zh: zhPs.length ? (zhPs.length === origPs.length ? zhPs[k] : zhPs[kz]) : undefined };
+  const nextZh = nextSeg ? zhOf(nextSeg, nextZhRaw) : undefined;
+  const machineNext = !!nextZh && nextZh !== nextZhRaw;
+  const nowLine = { orig: origPs[k], zh: zhPs.length ? (zhPs.length === origPs.length ? zhPs[k] : zhPs[kz]) : undefined, machine: machineNow };
   const nextLine = k + 1 < origPs.length
-    ? { orig: origPs[k + 1], zh: zhPs.length ? (zhPs.length === origPs.length ? zhPs[k + 1] : kz + 1 < zhPs.length ? zhPs[kz + 1] : undefined) : undefined }
-    : nextSeg ? { orig: pieces(nextSeg.text, cjk(nextSeg.text))[0], zh: nextZh ? pieces(nextZh, true)[0] : undefined } : null;
-  const line = (l: { orig: string; zh?: string }, role: "now" | "next", key: string, at: number) => {
+    ? { orig: origPs[k + 1], zh: zhPs.length ? (zhPs.length === origPs.length ? zhPs[k + 1] : kz + 1 < zhPs.length ? zhPs[kz + 1] : undefined) : undefined, machine: machineNow }
+    : nextSeg ? { orig: pieces(nextSeg.text, cjk(nextSeg.text))[0], zh: nextZh ? pieces(nextZh, true)[0] : undefined, machine: machineNext } : null;
+  const line = (l: { orig: string; zh?: string; machine: boolean }, role: "now" | "next", key: string, at: number) => {
     const showZh = !!(l.zh && mode !== "original");
     const showOrig = mode !== "translation" || !l.zh;
     const karaokeOnZh = role === "now" && showZh && (!origFirst || !showOrig || !!marks);
     const karaokeOnOrig = role === "now" && showOrig && !karaokeOnZh && !marks;
     const zhEl = showZh ? (
-      <p key="zh" className="sub-zh" ref={karaokeOnZh ? karaokeRef : undefined}>
+      <p key="zh" className={`sub-zh${l.machine ? " machine" : ""}`} ref={karaokeOnZh ? karaokeRef : undefined}>
         {karaokeOnZh ? <KaraokeText text={l.zh!} /> : l.zh}
       </p>
     ) : null;
@@ -277,7 +291,8 @@ function SubText({ text, marks }: { text: string; marks: LearnMarks | null }) {
 }
 
 function SubtitleOverlay({ ep }: { ep: Episode }) {
-  const has = useJobs((s) => !!s.transcripts[ep.id]);
+  // While it transcribes, the live lines show (and "识别中" when playback has caught up).
+  const has = useCueTrack(ep.id) != null;
   if (!has) return null;
   return <><SubtitleLine ep={ep} /><SubtitleTune ep={ep} /></>;
 }
@@ -285,8 +300,9 @@ function SubtitleOverlay({ ep }: { ep: Episode }) {
 /** The line being spoken, over the video. Dragging it moves the subtitles up or down (kept for every video); a
  *  click without moving plays or pauses like the rest of the picture. */
 function SubtitleLine({ ep }: { ep: Episode }) {
-  const transcript = useJobs((s) => s.transcripts[ep.id]);
-  const items = useJobs((s) => s.translations[ep.id]?.items);
+  const track = useCueTrack(ep.id);
+  const items = track?.items;
+  const machine = usePlaceholders((s) => s[ep.id]);
   const mode = useStore((s) => subtitleModeFor(s.settings, ep));
   const origFirst = useStore((s) => s.settings.subtitleOrder === "orig-first");
   const drag = useRef<{ y: number; lift: number; h: number; moved: boolean; word: HTMLElement | null; hadCard: boolean } | null>(null);
@@ -299,28 +315,41 @@ function SubtitleLine({ ep }: { ep: Episode }) {
   const click = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(click.current), []);
   // Only the piece being shown is subscribed to, so the overlay re-renders when the words change, not every tick.
-  const segs = transcript?.segments;
+  const segs = track?.segs;
   const liveCue = useStore(useShallow((s) => {
-    if (!segs?.length) return { i: -1, orig: "", zh: "" };
     const t = s.current?.id === ep.id ? s.time : ep.progress;
+    const none = { i: -1, orig: "", zh: "", machine: false, wait: recognizing(track, t) };
+    if (!segs?.length) return none;
     const i = activeIndex(segs, t);
     const seg = segs[i];
-    if (!seg || t > seg.end + 1.5) return { i: -1, orig: "", zh: "" };
+    if (!seg || t > seg.end + 1.5) return none;
     const progress = Math.min(1, Math.max(0, (t - seg.start) / Math.max(0.5, seg.end - seg.start)));
     const cjk = /[一-鿿]/.test(seg.text);
     const zhRaw = items?.[i];
     const validZh = zhRaw && !isUntranslated(seg.text, zhRaw) ? zhRaw : "";
+    // No translation yet: the machine placeholder, greyed, until the model's arrives.
+    const placeholder = validZh || !track?.wantsZh ? "" : machineFor(machine, seg.text) ?? "";
+    const zh = validZh || placeholder;
     return {
       i,
       orig: pieceAt(seg.text, cjk, progress),
-      zh: validZh ? pieceAt(validZh, true, progress) : "",
+      zh: zh ? pieceAt(zh, true, progress) : "",
+      machine: !validZh && !!placeholder,
+      wait: false,
     };
   }));
   // While a word card is open the line holds still, so the word stays under it.
   const held = useRef(liveCue);
   if (!card) held.current = liveCue;
   const cue = held.current;
-  if (mode === "off" || cue.i < 0) return null;
+  if (mode === "off") return null;
+  if (cue.i < 0) {
+    return cue.wait ? (
+      <div className="subtitle-overlay">
+        <div className="sub-box"><p className="sub-orig sub-wait">{t("识别中…")}</p></div>
+      </div>
+    ) : null;
+  }
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     const video = e.currentTarget.closest<HTMLElement>(".video");
     if (e.button !== 0 || !video) return;
@@ -356,7 +385,7 @@ function SubtitleLine({ ep }: { ep: Episode }) {
     if (d.hadCard) return;
     click.current = window.setTimeout(() => useStore.getState().player?.toggle(), 260);
   };
-  const zhEl = cue.zh && mode !== "original" ? <p key="zh" className="sub-zh">{cue.zh}</p> : null;
+  const zhEl = cue.zh && mode !== "original" ? <p key="zh" className={`sub-zh${cue.machine ? " machine" : ""}`}>{cue.zh}</p> : null;
   const origEl = (mode !== "translation" || !cue.zh) ? <p key="orig" className="sub-orig"><SubText text={cue.orig} marks={marks} /></p> : null;
   return (
     <div className="subtitle-overlay">
