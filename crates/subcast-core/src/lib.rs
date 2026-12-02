@@ -38,6 +38,7 @@ pub mod translate;
 pub mod vad;
 pub mod videoclip;
 pub mod vocab;
+pub mod wordalign;
 pub mod youtube;
 
 pub use ctx::{CoreCtx, FnSink, NoopSink, ProgressEvent, ProgressSink};
