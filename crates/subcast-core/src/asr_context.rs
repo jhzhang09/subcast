@@ -6,12 +6,15 @@
 //! Each recogniser reads it differently: Qwen3-ASR (CrispASR `--context`) and Doubao (`corpus.context`) take a
 //! longer background; Whisper-style prompts are only weighed at their end, so they get a short one with the title
 //! last. Background in another script than the speech pulls it the wrong way, so it is dropped then.
+//! Hotwords come from the episode glossary (blob "ctx") and the show glossary (blob "show-ctx"), see `hotwords`.
 use once_cell::sync::Lazy;
 use regex::Regex;
 
 pub const BUDGET_QWEN: usize = 1200;
 pub const BUDGET_DOUBAO: usize = 700;
 pub const BUDGET_PROMPT: usize = 160;
+/// CrispASR `--hotwords` is one comma-separated list; asr.rs passes at most this many.
+pub const HOTWORD_CAP: usize = 60;
 
 #[derive(Default, Clone, Debug)]
 pub struct Meta {
@@ -107,6 +110,26 @@ pub fn doubao(m: &Meta, hotwords: &[String]) -> String {
     v.to_string()
 }
 
+/// Hotwords from the episode glossary (blob "ctx") and the show glossary (blob "show-ctx", written by the front
+/// end's showGlossary.ts): episode terms first (user terms lead there), then episode speakers, then show terms and
+/// speakers, which help most before an episode has a ctx of its own. Source forms only; a word with a comma would
+/// split the CrispASR list, so it is dropped. Case-insensitive duplicates go; at most HOTWORD_CAP words.
+pub fn hotwords(episode_ctx: Option<&str>, show_ctx: Option<&str>) -> Vec<String> {
+    let parse = |s: Option<&str>| s.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()).unwrap_or_default();
+    let (ep, show) = (parse(episode_ctx), parse(show_ctx));
+    let field = |v: &serde_json::Value, list: &str, key: &str| -> Vec<String> {
+        v[list].as_array().into_iter().flatten().filter_map(|x| x[key].as_str().map(|s| s.trim().to_string())).collect()
+    };
+    let mut seen = std::collections::HashSet::new();
+    [field(&ep, "terms", "src"), field(&ep, "speakers", "name"), field(&show, "terms", "src"), field(&show, "speakers", "name")]
+        .into_iter()
+        .flatten()
+        .filter(|w| w.chars().count() >= 2 && !w.contains(',') && !w.contains('，'))
+        .filter(|w| seen.insert(w.to_lowercase()))
+        .take(HOTWORD_CAP)
+        .collect()
+}
+
 /// Whether background text suits the spoken language: a Chinese prompt on English audio pulls it the wrong way.
 pub fn fits_language(text: &str, language: &str) -> bool {
     let total = text.chars().count();
@@ -180,6 +203,16 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&doubao(&meta(), &["曾鸣".into(), "Anthropic".into(), "这是一个超过十个字的中文热词啊".into()])).unwrap();
         assert_eq!(v["context_type"], "dialog_ctx");
         assert_eq!(v["hotwords"].as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn hotwords_merge_episode_and_show_glossaries() {
+        let ep = r#"{"terms":[{"src":"Claude Code","zh":"Claude Code","user":true},{"src":"a, b","zh":"x"}],"speakers":[{"name":"Dario Amodei"}]}"#;
+        let show = r#"{"v":1,"terms":[{"src":"claude code","zh":"Claude Code","n":3},{"src":"TSMC","zh":"台积电","n":2}],"speakers":[{"name":"Lex Fridman","n":5}]}"#;
+        assert_eq!(hotwords(Some(ep), Some(show)), ["Claude Code", "Dario Amodei", "TSMC", "Lex Fridman"]);
+        assert_eq!(hotwords(None, Some(show)), ["claude code", "TSMC", "Lex Fridman"]);
+        assert!(hotwords(Some("not json"), None).is_empty());
+        let many = format!(r#"{{"terms":[{}]}}"#, (0..90).map(|i| format!(r#"{{"src":"term{i}"}}"#)).collect::<Vec<_>>().join(","));
+        assert_eq!(hotwords(None, Some(&many)).len(), HOTWORD_CAP);
     }
     #[test]
     fn language_and_echo() {
