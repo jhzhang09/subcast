@@ -210,7 +210,7 @@ pub fn split_audio_chunks(
     out
 }
 
-fn tokenize_words_for_timing(sentence: &str) -> Vec<String> {
+pub(crate) fn tokenize_words_for_timing(sentence: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for c in sentence.chars() {

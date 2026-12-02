@@ -2,7 +2,7 @@
 use crate::ctx::{apply_remote_config, apply_runtime_settings, CoreCtx, ProgressEvent, ProgressSink};
 use crate::{
     agents, align, asr, asr_context, clip, cloud, db, feeds, hlsproxy, import, llm, local_tts,
-    model::*, net, offline, qiaomu, shared, speech, transcript, translate, videoclip, youtube,
+    model::*, net, offline, qiaomu, shared, speech, transcript, translate, videoclip, wordalign, youtube,
 };
 use anyhow::{anyhow, Context, Result};
 use rusqlite::Connection;
@@ -2064,6 +2064,7 @@ fn build_asr_context(ctx: &CoreCtx, ep: &Episode, language: &str) -> asr::AsrCon
         },
         hotwords,
         vad_model: None,
+        aligner: aligner_for(ctx),
     }
 }
 
@@ -2084,6 +2085,8 @@ async fn run_asr_pipeline(
         return Err(anyhow!("请先下载识别模型"));
     }
     emit_asr(sink, &ep.id, "transcribe", 0.0, None, None);
+    // Fetches the aligner in the background for later runs when it is on and missing; this run goes without.
+    aligner_ensure(ctx);
     let asr_ctx = build_asr_context(ctx, ep, language);
 
     let out = if let Some(cfg) = cloud {
@@ -2607,7 +2610,49 @@ pub async fn download_model(ctx: &CoreCtx, id: &str, mirror_first: bool, sink: &
     })
     .await;
     ctx.done_with(&job, &cancel);
+    // A new Qwen3-ASR model brings the aligner along, in the background.
+    if r.is_ok() {
+        aligner_ensure(ctx);
+    }
     r
+}
+
+// ---- forced aligner (wordalign.rs) ---------------------------------------------------------------------
+
+/// The setting `asrAlign` (on unless turned off) and whether anything would use the aligner: a downloaded
+/// Qwen3-ASR model, or DeepSeek recognition. Read from the stored settings, defaults filled in here.
+fn aligner_wanted(ctx: &CoreCtx) -> (bool, bool, bool) {
+    let s = get_settings(ctx).unwrap_or(Value::Null);
+    let enabled = s["asrAlign"].as_bool().unwrap_or(true);
+    let has_qwen3 = asr::resolve(&ctx.data, "qwen3-asr").is_some_and(|r| r.path.is_file());
+    let needed = has_qwen3 || s["asrEngine"].as_str() == Some("deepseek");
+    let mirror_first = s["mirrorFirst"].as_bool().unwrap_or(true);
+    (enabled, needed, mirror_first)
+}
+
+/// The aligner for a transcription: only when it is switched on and the model and CrispASR are both there.
+pub fn aligner_for(ctx: &CoreCtx) -> Option<wordalign::Aligner> {
+    if !aligner_wanted(ctx).0 {
+        return None;
+    }
+    Some(wordalign::Aligner { model: wordalign::installed(&ctx.data)?, bin: asr::find_crispasr(&ctx.data)?, work: ctx.data.join("work") })
+}
+
+pub fn aligner_status(ctx: &CoreCtx) -> wordalign::Status {
+    let (enabled, needed, _) = aligner_wanted(ctx);
+    wordalign::status(&ctx.data, enabled, needed)
+}
+
+/// Brings the download in line with the setting: starts it in the background when the aligner is on, would be
+/// used and is missing; stops it when switched off. Never asks; returns at once. Call it after settings change.
+pub fn aligner_ensure(ctx: &CoreCtx) -> wordalign::Status {
+    let (enabled, needed, mirror_first) = aligner_wanted(ctx);
+    if !enabled {
+        wordalign::cancel_download();
+    } else if needed {
+        wordalign::start_download(ctx.data.clone(), mirror_first);
+    }
+    wordalign::status(&ctx.data, enabled, needed)
 }
 
 pub fn delete_model(ctx: &CoreCtx, id: &str) -> Result<()> {

@@ -28,6 +28,11 @@
   - 小宇宙：节目页 → 关联 RSS（多数节目有 `feed.xyzfm.space/<id>`）；单集页解析音频直链
 - **本地转写，两个引擎**：
   - **Qwen3-ASR 0.6B（默认推荐）**：通过 [CrispASR](https://github.com/CrispStrobe/CrispASR)（MIT，ggml，Metal/CUDA/Vulkan）运行 `cstr/qwen3-asr-0.6b-GGUF` 的 q8_0（~960MB）。识别程序（~19MB）按平台从 GitHub Release 按需下载。它按 ~30 秒一段输出，再按句拆分、按字数分配时间。中英文都准、自带标点（qiaomu-clipper 也把它列为中文首选）。
+  - **时间轴精对齐（`wordalign.rs`）**：Qwen3-ForcedAligner 0.6B（`cstr/qwen3-forced-aligner-0.6b-GGUF` q4_k，505 MB，SHA-256 校验）。
+    有 Qwen3-ASR 模型或用 DeepSeek 识别时，启动 30 秒后在后台下载，不弹窗；设置项 `asrAlign` 关掉即停。
+    Qwen3 加 `-am` 输出词级时间；DeepSeek 等只回文本的云端块走 `--align-only`（同一时刻只跑一个，约 60 倍实时）。
+    句子从首词起、到末词止（`sentences_from_words`，按字母数字匹配，中英通用）。任一步失败退回 `vad::align_sentences_to_audio` 能量估时。
+    实测句首中位误差从 0.6–0.8 s 降到约 60 ms，见 `docs/SUBTITLE_TRANSLATION_PLAN.md` §V.9。
   - **Whisper**（large-v3-turbo / small / base）：whisper.cpp 经 `whisper-rs` 编进本程序，以 `--asr-worker` 子进程运行（崩溃不拖垮主程序），支持语言最多、可实时逐句显示。
   - 模型优先从 hf-mirror.com 下载，失败回退 huggingface.co。
   - Qwen3 和云端分支用 `decode_16k_isolated` 解码：子进程 `--asr-worker --decode <in> <out.wav>` 写出 16 kHz WAV，主进程只读回 PCM。坏文件只会结束子进程。子进程起不来时（测试环境）才在本进程解码。

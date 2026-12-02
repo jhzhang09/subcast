@@ -2749,6 +2749,13 @@ const dict: Record<string, string> = {
   "音频与本地流媒体代理全面加固：修复代理热切换与音频过期续链、优化停顿自愈与单集缓存清理、降低无特效 Web Audio 内存占用": "Hardened audio playback & local streaming proxy: fixed proxy hot-switching and expired audio URL renewal, improved stall recovery and single-episode cache clearing, and reduced idle Web Audio overhead",
   "YouTube 视频播放提速与稳定增强：支持 HLS/原生直连快路径与纯音频兜底、同名播客与视频孪生声纹对齐，以及设置页一键播放诊断日志": "Faster, more reliable YouTube video playback: HLS/native direct fast paths with audio-only fallback, twin podcast-video voiceprint alignment, and one-click playback diagnostics in Settings",
   "修复 YouTube 字幕断句重切与重复滚动行、WebVTT/SRV3 逐词时间、多语种静音幻觉过滤、HLS 首帧卡顿、双倍偏移跳转与 Linux 视频解码依赖缺失": "Fixed YouTube caption re-segmentation and rolling duplicate lines, WebVTT/SRV3 word timings, multilingual silence hallucination filtering, HLS first-frame stalls, double-offset seeks, and missing Linux GStreamer video codecs",
+  "时间轴精对齐": "Precise timing",
+  "已关闭：按语音能量估算句子时间": "Off: sentence times are estimated from speech energy",
+  "已启用：字幕按每个词的真实发声时间断句": "On: subtitles start and end where each word is actually spoken",
+  "正在后台下载对齐模型（{pct}%）": "Downloading the alignment model in the background ({pct}%)",
+  "对齐模型下载失败，可重试；识别照常进行": "The alignment model failed to download. Try again; transcription still works",
+  "需要时在后台下载约 {size} 的对齐模型": "Downloads a {size} alignment model in the background when needed",
+  "使用 Qwen3-ASR 或 DeepSeek 识别时自动启用": "Turns on by itself when you transcribe with Qwen3-ASR or DeepSeek",
 };
 
 export default dict;

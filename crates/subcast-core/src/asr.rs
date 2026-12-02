@@ -1425,6 +1425,8 @@ pub struct AsrContext {
     /// Silero VAD for CrispASR (`--vad -vm`): slices start where speech starts, and music or silence between
     /// them is skipped. None: CrispASR's fixed 30 s slices (the energy VAD in vad.rs still picks the chunks).
     pub vad_model: Option<PathBuf>,
+    /// Qwen3-ForcedAligner (wordalign.rs): sentences timed by real word times. None: the speech-energy estimate.
+    pub aligner: Option<crate::wordalign::Aligner>,
 }
 
 // ---- Silero VAD ------------------------------------------------------------------------------------
@@ -1456,10 +1458,52 @@ pub async fn ensure_silero(data: &Path) -> Option<PathBuf> {
 }
 
 async fn run_crispasr_one(bin: &Path, model: &Path, wav: &Path, offset: f64, samples: Option<&[f32]>, language: &str, ctx: &AsrContext, cancel: Arc<AtomicBool>, mut on_progress: impl FnMut(f64)) -> Result<Vec<Segment>> {
+    // With the aligner, CrispASR also times every word (`-am`, words in the full JSON). Should that run fail,
+    // the same slice runs again without it: the aligner never costs a transcription.
+    let aligner = ctx.aligner.as_ref().map(|a| a.model.as_path()).filter(|p| p.is_file());
+    let v = match aligner {
+        Some(am) => match crispasr_json(bin, model, wav, language, ctx, Some(am), &cancel, &mut on_progress).await {
+            Ok(v) => v,
+            Err(_) if cancel.load(Ordering::Relaxed) => return Err(anyhow!("已取消")),
+            Err(e) => {
+                eprintln!("[wordalign] Qwen3-ASR with aligner failed, retrying without: {e:#}");
+                crispasr_json(bin, model, wav, language, ctx, None, &cancel, &mut on_progress).await?
+            }
+        },
+        None => crispasr_json(bin, model, wav, language, ctx, None, &cancel, &mut on_progress).await?,
+    };
+    let mut segs = Vec::new();
+    for t in v["transcription"].as_array().into_iter().flatten() {
+        let start = t["offsets"]["from"].as_f64().unwrap_or(0.0) / 1000.0;
+        let end = t["offsets"]["to"].as_f64().unwrap_or(0.0) / 1000.0;
+        let text = t["text"].as_str().unwrap_or("").trim();
+        if text.is_empty() { continue; }
+        let words = crate::wordalign::words_from_item(t, offset);
+        if let Some(timed) = crate::wordalign::sentences_from_words(text, &words) {
+            segs.extend(timed);
+            continue;
+        }
+        if let Some(pcm) = samples {
+            let s_idx = ((start * 16_000.0).floor() as usize).min(pcm.len());
+            let e_idx = ((end * 16_000.0).ceil() as usize).min(pcm.len());
+            if e_idx > s_idx + 800 {
+                segs.extend(crate::vad::align_sentences_to_audio(text, offset + start, offset + end, &pcm[s_idx..e_idx], 16_000));
+                continue;
+            }
+        }
+        segs.extend(crate::transcript::split_timed(text, offset + start, offset + end));
+    }
+    Ok(segs)
+}
+
+/// One CrispASR run over a WAV: its JSON output (full JSON, with word times, when `aligner` is given).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn crispasr_json(bin: &Path, model: &Path, wav: &Path, language: &str, ctx: &AsrContext, aligner: Option<&Path>, cancel: &AtomicBool, on_progress: &mut impl FnMut(f64)) -> Result<serde_json::Value> {
     let out = wav.with_extension("");
     if cfg!(windows) { place_runtime(bin); }
     let mut cmd = tokio::process::Command::new(bin);
-    cmd.arg("-m").arg(model).arg("-f").arg(wav).args(["-oj", "-np", "-pp"]).arg("-of").arg(&out);
+    cmd.arg("-m").arg(model).arg("-f").arg(wav).args([if aligner.is_some() { "-ojf" } else { "-oj" }, "-np", "-pp"]).arg("-of").arg(&out);
+    if let Some(am) = aligner { cmd.arg("-am").arg(am); }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     cmd.args(["-t", &threads.to_string()]);
     if language == "auto" { cmd.args(["-l", "auto", "--lid-backend", "off"]); } else { cmd.args(["-l", language]); }
@@ -1499,23 +1543,7 @@ async fn run_crispasr_one(bin: &Path, model: &Path, wav: &Path, offset: f64, sam
     }
     let v: serde_json::Value = serde_json::from_str(&tokio::fs::read_to_string(&json_path).await?)?;
     let _ = tokio::fs::remove_file(&json_path).await;
-    let mut segs = Vec::new();
-    for t in v["transcription"].as_array().into_iter().flatten() {
-        let start = t["offsets"]["from"].as_f64().unwrap_or(0.0) / 1000.0;
-        let end = t["offsets"]["to"].as_f64().unwrap_or(0.0) / 1000.0;
-        let text = t["text"].as_str().unwrap_or("").trim();
-        if text.is_empty() { continue; }
-        if let Some(pcm) = samples {
-            let s_idx = ((start * 16_000.0).floor() as usize).min(pcm.len());
-            let e_idx = ((end * 16_000.0).ceil() as usize).min(pcm.len());
-            if e_idx > s_idx + 800 {
-                segs.extend(crate::vad::align_sentences_to_audio(text, offset + start, offset + end, &pcm[s_idx..e_idx], 16_000));
-                continue;
-            }
-        }
-        segs.extend(crate::transcript::split_timed(text, offset + start, offset + end));
-    }
-    Ok(segs)
+    Ok(v)
 }
 
 pub async fn run_crispasr(bin: &Path, model: &Path, wav: &Path, language: &str, ctx: &AsrContext, cancel: Arc<AtomicBool>, on_progress: impl FnMut(f64)) -> Result<Vec<Segment>> {

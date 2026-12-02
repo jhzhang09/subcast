@@ -23,6 +23,7 @@ import { YouTubeAccount } from "./YouTubeAccount";
 import { useModelDownload } from "./TranscriptPanel";
 import { LANGS, systemLang, t, tk, tr, type LangSetting, IS_MAC, kbd, isChineseUi } from "../lib/i18n";
 import { ModelSettings } from "./ModelSettings";
+import { AlignerRow } from "./AlignerRow";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { ReadingSettings, Seg } from "./ReadingSettings";
 import { LearnSettings } from "./LearnSettings";
@@ -280,6 +281,7 @@ export function SettingsView() {
                   {settings.cloudAsr[settings.asrEngine] && <CloudAsrEditor key={settings.asrEngine} a={settings.cloudAsr[settings.asrEngine]} onChange={(na) => saveSettings({ cloudAsr: { ...settings.cloudAsr, [na.id]: na } }, true)} />}
                 </>
               )}
+              {(settings.asrEngine === "local" || settings.asrEngine === "deepseek") && <AlignerRow />}
             </section>
           )}
           {section === "ai" && <ModelSettings ProviderEditor={ProviderEditor} />}

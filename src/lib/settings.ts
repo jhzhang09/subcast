@@ -122,6 +122,8 @@ export interface Settings {
   playbackRate: number;
   /** "local", or the id of a cloud transcription service. */
   asrEngine: string;
+  /** 时间轴精对齐: time sentences by the forced aligner's word times (downloaded in the background). */
+  asrAlign: boolean;
   cloudAsr: Record<string, CloudAsr>;
   /** Active TTS engine id ("edge", "local", "system", "doubao", "mimo", "qwen", "openai", "siliconflow", "minimax", "elevenlabs", "custom"). */
   ttsEngine: string;
@@ -500,6 +502,7 @@ export const DEFAULTS: Settings = {
   subtitleMode: "bilingual",
   playbackRate: 1,
   asrEngine: "local",
+  asrAlign: true,
   cloudAsr: Object.fromEntries(ASR_SERVICES.map((a) => [a.id, a])),
   ttsEngine: "system",
   ttsServices: Object.fromEntries(TTS_SERVICES.map((s) => [s.id, s])),

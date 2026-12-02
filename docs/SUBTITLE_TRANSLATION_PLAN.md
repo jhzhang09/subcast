@@ -111,6 +111,44 @@
 口径：「>16 字」「>32 字」「>9 字/秒」按 cue 的整条译文计算，不含空白，含标点；非语音 cue（[Music] 等）不计。
 半句：源 cue 不以 `. ? ! …` 结尾，且译文不以 `。？！…` 结尾。术语：词表中在样本里出现 ≥2 次的术语，所有出现都用同一译法（词表译法或保留原文）才算一致。
 
+### V.9 期 0 实测（2026-12-02）
+
+**素材**：本机缓存的英文播客（`work/bba06629…/audio.mp3`），取 600–840 s 共 240 s，16 kHz 单声道。
+语速快、停顿少：能量 VAD 与 Silero 都几乎找不到句间静音，所以「最近语音起点」当不了参照。
+参照改用独立模型：Whisper medium（CrispASR `-ojf`）的词起点。每句取首词，在 ±5 s 内找同一个词。
+Whisper 词时间本身有 ±100 ms 级误差，下表数字含这部分噪声。
+
+**命令**（可复现，测试只打印不断言）：
+
+```sh
+crispasr -m ggml-medium.bin -f ex.wav -l en -ojf -of wh          # 参照
+SUBCAST_P0_WAV=ex.wav SUBCAST_P0_REF=wh.json SUBCAST_DATA=~/Library/Application\ Support/ai.qiaomu.subcast \
+  cargo test -p subcast-core --release --lib wordalign_eval -- --ignored --nocapture
+```
+
+**三条路径**（`crates/subcast-core/src/wordalign_eval.rs`）：
+(a) 现状：Qwen3 VAD 切片 + `align_sentences_to_audio` 能量估时；
+(b) Qwen3 加 `-am qwen3-forced-aligner-0.6b-q4_k.gguf`，句子按词时间切；
+(c) 仿 DeepSeek：60 s 块的文本，分别用能量估时和 `--align-only` 定时（文本由 Qwen3 对同一块转写代替）。
+
+| 指标（句首误差，对 Whisper 首词） | 中位 | p95 | 最大 |
+|---|---|---|---|
+| (a) Qwen3 + 能量估时 | 630 ms | 2130 ms | 2515 ms |
+| (b) Qwen3 + `-am` | **55 ms** | 1455 ms | 1995 ms |
+| (c) 60 s 块 + 能量估时（DeepSeek 现状） | 835 ms | 2280 ms | 2660 ms |
+| (c) 60 s 块 + `--align-only` | **60 ms** | **665 ms** | 1085 ms |
+
+- 同一批句子，能量估时与强制对齐的句首差：中位 0.9–1.0 s，p95 2.4–2.5 s，句尾同量级。
+- (b) 与 (c) 两次独立对齐（不同切块）句首差：中位 5 ms，p95 75 ms。对齐结果稳定。
+- 抽查 10 句：强制对齐与 Whisper 首词相差 ≤80 ms 的 8 句，另两句 180 ms、770 ms；能量估时 8 句差 0.6–2.7 s。
+- **耗时**（M5 Pro）：(a) 25–31 s，(b) 31–34 s，`-am` 多 8–23%。`--align-only` 240 s 音频共 3.6–4.8 s，
+  约 50–66 倍实时；每块 60 s 约 1 s（含加载模型）。远快于 3 倍实时的门槛，不拖慢边转边译。
+- 中文：`--align-only` 按字输出时间，`sentences_from_words` 按字母数字匹配，中英同一套代码。
+
+**结论**：强制对齐把句首中位误差从 0.6–0.8 s 降到约 60 ms，已达 V.6 的 ≤150 ms 目标；p95 仍高于 400 ms，
+主要来自 Whisper 参照本身与常见首词（like、and）的错配，待期 1 用人工标注复核后定终值。期 2 按此接入：
+Qwen3 本地加 `-am`，DeepSeek 等只回文本的云端块走 `--align-only`，任一步失败都退回能量估时。
+
 ---
 
 ## 0. 一句话判断

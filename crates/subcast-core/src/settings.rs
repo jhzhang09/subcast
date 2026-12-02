@@ -132,7 +132,7 @@ pub fn defaults_json() -> Value {
     m.insert("providers".into(), Value::Object(providers));
     m.insert("cloudAsr".into(), Value::Object(cloud_asr));
     m.insert("ttsServices".into(), Value::Object(tts_services));
-    let kvs: [(&str, Value); 42] = [
+    let kvs: [(&str, Value); 43] = [
         ("chatProvider", "deepseek".into()),
         ("guideProvider", "".into()),
         ("translateProvider", "deepseek".into()),
@@ -148,6 +148,7 @@ pub fn defaults_json() -> Value {
         ("subtitleMode", "bilingual".into()),
         ("playbackRate", 1.0.into()),
         ("asrEngine", "local".into()),
+        ("asrAlign", true.into()),
         ("ttsEngine", "system".into()),
         ("ttsRate", 1.0.into()),
         ("ttsVoice", "zh_female_vv_uranus_bigtts".into()),
