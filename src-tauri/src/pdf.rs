@@ -2,6 +2,10 @@
 //!
 //! Mirrors mobile's `ArticlePDF.swift` approach: renders isolated, script-free HTML in an offscreen
 //! platform WebView and writes a paginated A4 PDF with 44pt margins to the chosen destination path.
+//!
+//! macOS threading rule: `NSPrintOperation` reports completion on its own background thread. The
+//! delegate forwards that result to the main thread before it touches its state or the window, since
+//! AppKit traps (EXC_BREAKPOINT) on window changes off the main thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -107,7 +111,9 @@ mod macos {
         NSPrintingPaginationMode, NSView, NSWindow, NSWindowStyleMask,
     };
     use objc2_core_foundation::{CGFloat, CGRect};
-    use objc2_foundation::{NSError, NSObject, NSObjectProtocol, NSSize, NSString, NSURL};
+    use objc2_foundation::{
+        NSError, NSNumber, NSObject, NSObjectProtocol, NSSize, NSString, NSURL,
+    };
     use objc2_web_kit::{
         WKNavigation, WKNavigationDelegate, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
     };
@@ -154,6 +160,8 @@ mod macos {
                 unsafe { msg_send![super(this), init] }
             }
 
+            // AppKit 在 NSPrintOperation 自起的后台 NSThread 上调用此回调
+            // (`_continueModalOperationToTheEnd:`)。此处不碰 ivars 与窗口，只把结果抛回主线程。
             #[unsafe(method(printOperationDidRun:success:contextInfo:))]
             fn print_operation_did_run(
                 &self,
@@ -161,10 +169,26 @@ mod macos {
                 success: Bool,
                 _ctx: *mut std::ffi::c_void,
             ) {
+                let flag = NSNumber::new_bool(success.as_bool());
+                let flag_obj: &AnyObject = &flag;
+                // performSelectorOnMainThread 会 retain self 与 flag，直到主线程执行完。
+                unsafe {
+                    let _: () = msg_send![
+                        self,
+                        performSelectorOnMainThread: sel!(printResultOnMain:),
+                        withObject: flag_obj,
+                        waitUntilDone: false
+                    ];
+                }
+            }
+
+            #[unsafe(method(printResultOnMain:))]
+            fn print_result_on_main(&self, flag: &NSNumber) {
+                let success = flag.as_bool();
                 let outcome = {
                     let guard = self.ivars().state.borrow();
                     let Some(st) = guard.as_ref() else { return };
-                    if !success.as_bool() {
+                    if !success {
                         Err("系统打印引擎生成 PDF 失败".to_string())
                     } else {
                         super::finalize_pdf_file(&st.temp_path, &st.dest_path)
