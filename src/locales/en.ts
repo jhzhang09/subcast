@@ -2266,7 +2266,6 @@ const dict: Record<string, string> = {
   "舒展": "Relaxed",
   "纸面": "Surface",
   "暖纸": "Warm Paper",
-  "智能跳过空白停顿（约 1.45× 加速静音片段）": "Smart silence trimming (~1.45× through pauses)",
   "人声增强与音量均衡（突出清晰人声）": "Voice clarity boost & loudness leveling",
   "播完单集后自动清理该集离线下载/缓存": "Auto-clean offline file / cache after finishing an episode",
   "关于 AI Agent，最近不同嘉宾有哪些相反的判断？": "What opposing views have recent guests shared on AI Agents?",

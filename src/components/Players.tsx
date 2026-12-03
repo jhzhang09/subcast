@@ -189,9 +189,7 @@ interface AudioGraph {
   highpass: BiquadFilterNode;
   peaking: BiquadFilterNode;
   compressor: DynamicsCompressorNode;
-  analyser: AnalyserNode;
   gain: GainNode;
-  buf: Float32Array<ArrayBuffer>;
 }
 
 const isLoopbackOrLocal = (url?: string) =>
@@ -209,10 +207,9 @@ const isValidDuration = (d: number) => Number.isFinite(d) && d > 0;
 /** The audio element lives at the app root so playback continues while browsing. */
 export function AudioEngine() {
   const current = useStore((s) => s.current);
-  const { rate, trimSilence, voiceBoost, showSkips, proxy } = useStore(
+  const { rate, voiceBoost, showSkips, proxy } = useStore(
     useShallow((s) => ({
       rate: s.settings.playbackRate,
-      trimSilence: !!s.settings.trimSilence,
       voiceBoost: !!s.settings.voiceBoost,
       showSkips: s.settings.showSkips,
       proxy: s.settings.proxy,
@@ -221,7 +218,6 @@ export function AudioEngine() {
   const ref = useRef<HTMLAudioElement>(null);
   const handleRef = useRef<PlayerHandle | null>(null);
   const graphRef = useRef<AudioGraph | null>(null);
-  const silenceSince = useRef(0);
   const outroDone = useRef("");
   const retryTimer = useRef<number | undefined>(undefined);
   const pendingSeek = useRef<number | null>(null);
@@ -233,7 +229,7 @@ export function AudioEngine() {
   // The address is fixed per episode so a download finishing mid-episode does not cut in; it takes over at the next pause.
   const [chosen, setChosen] = useState<{ id: string; src?: string } | null>(null);
   const rawSrc = audio ? (chosen?.id === audio.id ? chosen.src : playable(audio)) : undefined;
-  const needsWebAudio = trimSilence || voiceBoost;
+  const needsWebAudio = voiceBoost;
   const needsProxy = !!rawSrc && !isLoopbackOrLocal(rawSrc) && (needsWebAudio || rawSrc.startsWith("http://") || hasProxyChangedSinceLaunch());
   const [corsProxy, setCorsProxy] = useState<{ orig: string; proxy: string } | null>(null);
   const src = rawSrc && needsProxy && corsProxy?.orig === rawSrc ? corsProxy.proxy : rawSrc;
@@ -241,6 +237,12 @@ export function AudioEngine() {
   const resume = useRef(false);
   /** Subtitle time to carry over to the new file (its first time updates say 0 before it has loaded). */
   const carry = useRef<number | null>(null);
+  /** Subtitle time of what plays now, read from the element: the store's copy lags by up to one time update, so a
+   *  reload carried from it plays the last words again. */
+  const playingAt = () => {
+    const el = ref.current;
+    return audio && el && el.readyState > 0 ? toContent(mapOf(audio.id), el.currentTime).at : useStore.getState().time;
+  };
   /** What a failed load has tried for this episode: one retry of the address, then SubCast's own route to it. */
   const tries = useRef({ id: "", retried: false, routed: false, renewed: false });
 
@@ -282,7 +284,13 @@ export function AudioEngine() {
     const next = playable(audio);
     if (chosen?.id !== audio.id || (!chosen.src && next)) setSrc(next);
   }, [audio?.id, audio?.audioUrl]);
-  useEffect(() => { if (audio && saved && ref.current?.paused !== false) setSrc(playable(audio)); }, [saved]);
+  useEffect(() => {
+    if (!audio || !saved || ref.current?.paused === false) return;
+    const next = playable(audio);
+    if (next === src) return;
+    carry.current = playingAt();
+    setSrc(next);
+  }, [saved]);
 
   // Route remote audio through loopback proxy proactively for Web Audio DSP or plain http:// URLs.
   useEffect(() => {
@@ -296,7 +304,7 @@ export function AudioEngine() {
       if (el && audio && st.current?.id === audio.id) {
         // The swap reloads the element, which resets it to paused: carry the play intent over even when the
         // direct address had not loaded anything yet (play pressed while it was still loading), or it spins forever.
-        if (el.readyState > 0) carry.current = st.time;
+        if (el.readyState > 0) carry.current = playingAt();
         resume.current = !el.paused || st.playing || !!st.loadingSince || resume.current;
       }
       setCorsProxy({ orig: rawSrc, proxy });
@@ -313,7 +321,7 @@ export function AudioEngine() {
     if (was && !needsWebAudio && graphRef.current && audio) {
       const el = ref.current;
       if (el && el.readyState > 0) {
-        carry.current = useStore.getState().time;
+        carry.current = playingAt();
         resume.current = !el.paused || useStore.getState().playing;
       }
       void graphRef.current.ctx.close().catch(() => {});
@@ -323,8 +331,7 @@ export function AudioEngine() {
   }, [needsWebAudio, audio?.id]);
 
   // Close the AudioContext whenever <audio> unmounts or remounts. The element's key carries the episode id, so a
-  // new episode is a new element: a graph left from the last one would analyse silence (trim-silence then speeds
-  // the new episode up for good) and hold the volume (the new element is left at full volume).
+  // new episode is a new element: a graph left from the last one would hold the volume (the new element is left at full volume).
   useEffect(() => {
     return () => {
       if (graphRef.current) {
@@ -364,8 +371,6 @@ export function AudioEngine() {
       const compressor = ctx.createDynamicsCompressor();
       compressor.threshold.value = voiceBoost ? -22 : 0;
       compressor.ratio.value = voiceBoost ? 3.5 : 1;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
       const gain = ctx.createGain();
       const v = useVolume.getState();
       gain.gain.value = v.muted ? 0 : gainOf(v);
@@ -374,17 +379,14 @@ export function AudioEngine() {
       source.connect(highpass);
       highpass.connect(peaking);
       peaking.connect(compressor);
-      compressor.connect(analyser);
-      analyser.connect(gain);
+      compressor.connect(gain);
       gain.connect(ctx.destination);
       graphRef.current = {
         ctx,
         highpass,
         peaking,
         compressor,
-        analyser,
         gain,
-        buf: new Float32Array(analyser.fftSize),
       };
     } catch {
       // Ignore if MediaElementSource cannot attach cleanly.
@@ -400,38 +402,6 @@ export function AudioEngine() {
     g.compressor.threshold.value = voiceBoost ? -22 : 0;
     g.compressor.ratio.value = voiceBoost ? 3.5 : 1;
   }, [voiceBoost, audio?.id]);
-
-  // Silence trimming loop: nudges speed to 1.45x on extended dead air without altering pitch jars.
-  useEffect(() => {
-    const el = ref.current;
-    if (!trimSilence || !audio || !el) return;
-    const id = window.setInterval(() => {
-      const g = graphRef.current;
-      if (!g || el.paused || el.readyState < 2) {
-        silenceSince.current = 0;
-        return;
-      }
-      g.analyser.getFloatTimeDomainData(g.buf);
-      let sum = 0;
-      for (let i = 0; i < g.buf.length; i++) sum += g.buf[i] * g.buf[i];
-      const rms = Math.sqrt(sum / g.buf.length);
-      if (rms < 0.012) {
-        if (!silenceSince.current) silenceSince.current = performance.now();
-        else if (performance.now() - silenceSince.current > 450) {
-          const boost = Math.min(3, rate * 1.45);
-          if (Math.abs(el.playbackRate - boost) > 0.05) el.playbackRate = boost;
-        }
-      } else {
-        silenceSince.current = 0;
-        if (Math.abs(el.playbackRate - rate) > 0.05) el.playbackRate = rate;
-      }
-    }, 90);
-    return () => {
-      window.clearInterval(id);
-      silenceSince.current = 0;
-      if (ref.current) ref.current.playbackRate = rate;
-    };
-  }, [trimSilence, audio?.id, rate, audioGen]);
 
   // Auto fallback through loopback proxy if direct audio load stalls > 20s.
   useEffect(() => {
@@ -547,16 +517,12 @@ export function AudioEngine() {
     const timer = window.setTimeout(() => void alignCurrent(), useStore.getState().playing ? 0 : 1500);
     return () => window.clearTimeout(timer);
   }, [audio?.id, hasSubtitles]);
-  // The map fits a downloaded copy: play that one now, from the same line.
+  // The map fits a downloaded copy: register it as the cache. Like any download it takes over at the next pause
+  // (the [saved] effect, onPause), never mid-play: a reload there is a hiccup and replays the last words.
   const alignPath = useStore((s) => (audio && s.align?.id === audio.id ? s.align.path : null));
   useEffect(() => {
-    if (!audio || !alignPath) return;
-    const file = convertFileSrc(alignPath);
-    if (file === src || brokenLocal.has(file)) return;
+    if (!audio || !alignPath || brokenLocal.has(convertFileSrc(alignPath))) return;
     if (!useOffline.getState().saved[audio.id]) noteCached(audio.id, alignPath, useStore.getState().align?.localBytes ?? 0);
-    resume.current = !!ref.current && !ref.current.paused;
-    carry.current = useStore.getState().time;
-    setSrc(file);
   }, [alignPath]);
 
   useEffect(() => {
@@ -645,7 +611,9 @@ export function AudioEngine() {
           return;
         }
         const gapEnd = track(audio, el.currentTime, dur, handleRef.current);
-        if (gapEnd && useStore.getState().settings.skipAds && !el.paused) el.currentTime = gapEnd;
+        // Only a finished map may move the audio: maps sent while aligning are provisional and can show false gaps.
+        const st = useStore.getState();
+        if (gapEnd && st.settings.skipAds && !el.paused && st.align?.status !== "working") el.currentTime = gapEnd;
       }}
       onPlay={() => {
         if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
@@ -676,7 +644,7 @@ export function AudioEngine() {
         void api.setProgress(audio.id, at);
         const dur = isValidDuration(e.currentTarget.duration) ? e.currentTarget.duration : audio.duration;
         notePlaybackProgress(audio, at, dur);
-        if (saved && src !== playable(audio) && !tries.current.routed) setSrc(playable(audio));
+        if (saved && src !== playable(audio) && !tries.current.routed) { carry.current = at; setSrc(playable(audio)); }
       }}
       onEnded={(e) => {
         if (!handleRef.current || useStore.getState().player !== handleRef.current) return;

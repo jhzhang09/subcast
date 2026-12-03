@@ -108,7 +108,6 @@ export interface Settings {
   /** Per-show intro/outro skip seconds (showId -> { intro?, outro? }). */
   showSkips?: Record<string, { intro?: number; outro?: number }>;
   /** Playback audio enhancements. */
-  trimSilence?: boolean;
   voiceBoost?: boolean;
   /** Remove non-pinned cached audio after an episode finishes playing. */
   autoCacheClean?: boolean;
@@ -558,7 +557,6 @@ export const DEFAULTS: Settings = {
   readPaper: "default",
   showRates: {},
   showSkips: {},
-  trimSilence: false,
   voiceBoost: false,
   autoCacheClean: false,
   autoVideoCache: true,

@@ -1777,7 +1777,10 @@ pub async fn align_audio(
     }
     let has_fp = aref.as_ref().is_some_and(|a| a.fp.is_some() || a.has_fp);
     let installed_model = pick_installed_asr_model(&ctx.data, model);
-    if !has_fp && !force && installed_model.is_none() {
+    // Without a fingerprint only local ASR probes can line the subtitles up. They cost CPU and bandwidth while
+    // the episode plays and push provisional maps that move the subtitles mid-play, for offsets that were a few
+    // tenths of a second in practice: run them only when asked (the "re-align" button, `subcast align --force`).
+    if !has_fp && !force {
         return none("unknown");
     }
     let job = format!("al:{episode_id}");
@@ -1813,8 +1816,8 @@ pub async fn align_audio(
             .or_else(|| transcript_opt.as_ref().and_then(|t| t.segments.last().map(|s| s.end)))
             .unwrap_or(0.0);
 
-        // P1: Try fast playhead-first HTTP Range alignment before downloading the full file when no fingerprint exists.
-        if !has_fp && local.is_none() && secs_est >= 12.0 {
+        // P1 (asked for only): playhead-first HTTP Range probes before downloading the full file when no fingerprint exists.
+        if force && !has_fp && local.is_none() && secs_est >= 12.0 {
             if let (Some(probe_model), Some(t)) = (installed_model.as_deref(), transcript_opt.as_ref()) {
                 if let Ok(Some((remote_bytes, pieces))) = run_staged_probes(ctx, episode_id, Ok(&url), secs_est, 0, playhead, probe_model, t, &cancel, sink).await {
                     if pieces.is_empty() {
@@ -1859,8 +1862,8 @@ pub async fn align_audio(
             }
         }
 
-        // P0: Automatic fallback from missing/failed fingerprint to local ASR probe when an installed model is ready.
-        if pieces.is_empty() {
+        // P0 (asked for only): fall back from a missing or failed fingerprint to local ASR probes.
+        if pieces.is_empty() && force {
             if let (Some(probe_model), Some(t)) = (installed_model.as_deref(), transcript_opt.as_ref()) {
                 if let Some((_, probe_pieces)) = run_staged_probes(ctx, episode_id, Err(&path), secs.max(30.0), bytes, playhead, probe_model, t, &cancel, sink).await? {
                     if !probe_pieces.is_empty() {
@@ -1868,7 +1871,7 @@ pub async fn align_audio(
                         method = Some("probe");
                     }
                 }
-            } else if force && !has_fp {
+            } else if !has_fp {
                 let _ = transcript_opt.ok_or_else(|| anyhow!("没有字幕"))?;
                 return Err(anyhow!("先在「语音识别」里下载一个本机模型，才能自动比对"));
             }
