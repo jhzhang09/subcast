@@ -15,6 +15,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.24",
+    date: "2026-12-03",
+    items: [
+      { kind: "new", text: tk("新增原生 A4 PDF 导出（支持精读、导读、字幕与问答对话），新增字幕与金句一键复制及正文时间戳快捷键（T）") },
+      { kind: "improve", text: tk("统一精读与 AI 长文朗读交互并精简顶栏，新增 2px 阅读进度条与更快的 Qwen3 本地渐进分段识别") },
+      { kind: "fix", text: tk("修复小宇宙等国区播客搜得到却无法订阅的问题，支持多区检索并自动尝试开放 RSS 源") },
+      { kind: "fix", text: tk("修复带逐词时间戳与说话人标签的字幕无法上传到共享字幕库的问题") },
+    ],
+  },
+  {
     version: "0.3.23",
     date: "2026-12-02",
     items: [

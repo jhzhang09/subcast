@@ -2901,6 +2901,10 @@ const dict: Record<string, string> = {
   "WebView2 生成 PDF 失败": "WebView2 failed to generate PDF",
   "调用 WebView2 PrintToPdf 失败: {e}": "Failed to invoke WebView2 PrintToPdf: {e}",
   "PDF 打印意外中断": "PDF printing interrupted unexpectedly",
+  "新增原生 A4 PDF 导出（支持精读、导读、字幕与问答对话），新增字幕与金句一键复制及正文时间戳快捷键（T）": "Native A4 PDF export for deep reads, guides, transcripts, and Q&A chats, plus one-click transcript/quote copy and inline timestamp toggle (T)",
+  "统一精读与 AI 长文朗读交互并精简顶栏，新增 2px 阅读进度条与更快的 Qwen3 本地渐进分段识别": "Unified read-along controls in Deep Read and AI Articles with a compact header, 2px reading progress bar, and faster ramp-up Qwen3 local ASR",
+  "修复小宇宙等国区播客搜得到却无法订阅的问题，支持多区检索并自动尝试开放 RSS 源": "Fixed subscribing to Xiaoyuzhou and CN-only podcasts found in search with multi-storefront lookup and open RSS fallback",
+  "修复带逐词时间戳与说话人标签的字幕无法上传到共享字幕库的问题": "Fixed transcripts with word timings and speaker labels failing to upload to the shared subtitle library",
 };
 
 export default dict;

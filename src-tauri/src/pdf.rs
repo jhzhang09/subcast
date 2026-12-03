@@ -534,7 +534,7 @@ async fn render_platform(app: &AppHandle, dest_path: &Path, _title: &str, html: 
         let out_w = HSTRING::from(temp_for_cb.to_string_lossy().as_ref());
         let tx_pdf = tx_wv.clone();
         let pdf_handler = PrintToPdfCompletedHandler::create(Box::new(move |hr, ok| {
-            let res = if hr.is_ok() && ok.as_bool() {
+            let res = if hr.is_ok() && ok {
                 Ok(())
             } else {
                 Err("WebView2 生成 PDF 失败".to_string())
