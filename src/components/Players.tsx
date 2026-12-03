@@ -233,6 +233,12 @@ export function AudioEngine() {
   const resume = useRef(false);
   /** Subtitle time to carry over to the new file (its first time updates say 0 before it has loaded). */
   const carry = useRef<number | null>(null);
+  /** Subtitle time of what plays now, read from the element: the store's copy lags by up to one time update, so a
+   *  reload carried from it plays the last words again. */
+  const playingAt = () => {
+    const el = ref.current;
+    return audio && el && el.readyState > 0 ? toContent(mapOf(audio.id), el.currentTime).at : useStore.getState().time;
+  };
   /** What a failed load has tried for this episode: one retry of the address, then SubCast's own route to it. */
   const tries = useRef({ id: "", retried: false, routed: false, renewed: false });
 
@@ -274,7 +280,13 @@ export function AudioEngine() {
     const next = playable(audio);
     if (chosen?.id !== audio.id || (!chosen.src && next)) setSrc(next);
   }, [audio?.id, audio?.audioUrl]);
-  useEffect(() => { if (audio && saved && ref.current?.paused !== false) setSrc(playable(audio)); }, [saved]);
+  useEffect(() => {
+    if (!audio || !saved || ref.current?.paused === false) return;
+    const next = playable(audio);
+    if (next === src) return;
+    carry.current = playingAt();
+    setSrc(next);
+  }, [saved]);
 
   // Route remote audio through loopback proxy proactively for Web Audio DSP or plain http:// URLs.
   useEffect(() => {
@@ -288,7 +300,7 @@ export function AudioEngine() {
       if (el && audio && st.current?.id === audio.id) {
         // The swap reloads the element, which resets it to paused: carry the play intent over even when the
         // direct address had not loaded anything yet (play pressed while it was still loading), or it spins forever.
-        if (el.readyState > 0) carry.current = st.time;
+        if (el.readyState > 0) carry.current = playingAt();
         resume.current = !el.paused || st.playing || !!st.loadingSince || resume.current;
       }
       setCorsProxy({ orig: rawSrc, proxy });
@@ -305,7 +317,7 @@ export function AudioEngine() {
     if (was && !needsWebAudio && graphRef.current && audio) {
       const el = ref.current;
       if (el && el.readyState > 0) {
-        carry.current = useStore.getState().time;
+        carry.current = playingAt();
         resume.current = !el.paused || useStore.getState().playing;
       }
       void graphRef.current.ctx.close().catch(() => {});
@@ -501,16 +513,12 @@ export function AudioEngine() {
     const timer = window.setTimeout(() => void alignCurrent(), useStore.getState().playing ? 0 : 1500);
     return () => window.clearTimeout(timer);
   }, [audio?.id, hasSubtitles]);
-  // The map fits a downloaded copy: play that one now, from the same line.
+  // The map fits a downloaded copy: register it as the cache. Like any download it takes over at the next pause
+  // (the [saved] effect, onPause), never mid-play: a reload there is a hiccup and replays the last words.
   const alignPath = useStore((s) => (audio && s.align?.id === audio.id ? s.align.path : null));
   useEffect(() => {
-    if (!audio || !alignPath) return;
-    const file = convertFileSrc(alignPath);
-    if (file === src || brokenLocal.has(file)) return;
+    if (!audio || !alignPath || brokenLocal.has(convertFileSrc(alignPath))) return;
     if (!useOffline.getState().saved[audio.id]) noteCached(audio.id, alignPath, useStore.getState().align?.localBytes ?? 0);
-    resume.current = !!ref.current && !ref.current.paused;
-    carry.current = useStore.getState().time;
-    setSrc(file);
   }, [alignPath]);
 
   useEffect(() => {
@@ -594,7 +602,9 @@ export function AudioEngine() {
           return;
         }
         const gapEnd = track(audio, el.currentTime, dur);
-        if (gapEnd && useStore.getState().settings.skipAds && !el.paused) el.currentTime = gapEnd;
+        // Only a finished map may move the audio: maps sent while aligning are provisional and can show false gaps.
+        const st = useStore.getState();
+        if (gapEnd && st.settings.skipAds && !el.paused && st.align?.status !== "working") el.currentTime = gapEnd;
       }}
       onPlay={() => {
         // Cross-origin audio without CORS plays silent through Web Audio: attach only on the loopback/local address.
@@ -620,7 +630,7 @@ export function AudioEngine() {
         void api.setProgress(audio.id, at);
         const dur = isValidDuration(e.currentTarget.duration) ? e.currentTarget.duration : audio.duration;
         notePlaybackProgress(audio, at, dur);
-        if (saved && src !== playable(audio) && !tries.current.routed) setSrc(playable(audio));
+        if (saved && src !== playable(audio) && !tries.current.routed) { carry.current = at; setSrc(playable(audio)); }
       }}
       onEnded={(e) => {
         const dur = isValidDuration(e.currentTarget.duration) ? e.currentTarget.duration : e.currentTarget.currentTime;
