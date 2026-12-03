@@ -95,6 +95,17 @@ describe('basics', () => {
     const r = await lookup(keys);
     assert.equal(r.json.segments[0].text, 'hello world next');
   });
+
+  test('word timings and speaker labels are accepted and dropped', async () => {
+    const keys = ['yt:wordsSpkr01'];
+    const body = makeUpload({ keys });
+    body.segments[0].words = [{ s: 0, e: 1, w: 'hi' }];
+    body.segments[0].speaker = 'A';
+    const up = await post(body);
+    assert.equal(up.status, 200, up.text);
+    const r = await lookup(keys);
+    assert.deepEqual(Object.keys(r.json.segments[0]).sort(), ['end', 'start', 'text']);
+  });
 });
 
 describe('episodes and versions', () => {
@@ -296,7 +307,7 @@ describe('validation', () => {
   test('field rules', async () => {
     const cases = [
       ['unknown top-level field', (b) => { b.extra = 1; }, 'unknown_field'],
-      ['unknown segment field', (b) => { b.segments[0].words = []; }, 'unknown_field'],
+      ['unknown segment field', (b) => { b.segments[0].lang = 'en'; }, 'unknown_field'],
       ['unknown client field', (b) => { b.client.ip = 'x'; }, 'unknown_field'],
       ['end before start', (b) => { b.segments[1].end = b.segments[1].start - 1; }],
       ['segments going backwards', (b) => { b.segments[5].start = 1; b.segments[5].end = 2; }],

@@ -288,6 +288,19 @@ struct UploadAudio<'a> {
     fp: &'a str,
 }
 
+/// The server takes only start, end and text per line, and rejects any other field (400 unknown_field).
+/// Word timings and speaker labels stay on this device.
+#[derive(Serialize)]
+struct UploadSegment<'a> {
+    start: f64,
+    end: f64,
+    text: &'a str,
+}
+
+fn upload_segments(segments: &[Segment]) -> Vec<UploadSegment<'_>> {
+    segments.iter().map(|s| UploadSegment { start: s.start, end: s.end, text: &s.text }).collect()
+}
+
 #[derive(Serialize)]
 struct Upload<'a> {
     keys: &'a [String],
@@ -297,7 +310,7 @@ struct Upload<'a> {
     source: &'a str,
     model: &'a str,
     language: &'a str,
-    segments: &'a [Segment],
+    segments: &'a [UploadSegment<'a>],
     translation: Option<UploadTranslation>,
     client: ClientInfo,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -347,6 +360,7 @@ pub async fn upload_with_tier(
     let audio = meta.audio.as_ref().and_then(|a| Some(UploadAudio {
         bytes: a.bytes, etag: &a.etag, secs: a.secs, fp_algo: crate::align::FP_ALGO, fp: a.fp.as_deref()?,
     }));
+    let slim = upload_segments(segments);
     let send = |t: Option<String>, pv: Option<u32>, tr: Option<(String, Vec<Option<String>>)>| {
         let body = Upload {
             keys,
@@ -356,7 +370,7 @@ pub async fn upload_with_tier(
             source: &meta.source,
             model: &meta.model,
             language: &meta.language,
-            segments,
+            segments: &slim,
             translation: tr.map(|(lang, items)| UploadTranslation {
                 lang, engine: engine.into(), tier: t, prompt_version: pv, model: tr_model.into(), items,
             }),
@@ -402,6 +416,19 @@ pub fn into_transcript(episode_id: &str, hit: Shared) -> Transcript {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_sends_only_start_end_text() {
+        let seg = Segment {
+            start: 1.0,
+            end: 2.0,
+            text: "你好".into(),
+            words: Some(vec![crate::model::WordTiming { s: 1.0, e: 2.0, w: "你好".into(), score: None, sb: None, eb: None }]),
+            speaker: Some("A".into()),
+        };
+        let v = serde_json::to_value(upload_segments(&[seg])).unwrap();
+        assert_eq!(v, serde_json::json!([{ "start": 1.0, "end": 2.0, "text": "你好" }]));
+    }
 
     #[test]
     fn episode_keys() {
