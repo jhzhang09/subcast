@@ -8,8 +8,9 @@
 
 // ---- types ------------------------------------------------------------------------------------------------
 
-/** One glossary entry. `meaning` tells two senses of one source word apart; `user` marks a user-set rendering. */
-export interface GlossaryTerm { src: string; zh: string; meaning?: string; user?: boolean }
+/** One glossary entry. `meaning` tells two senses of one source word apart; `user` marks a user-set rendering;
+ *  `variants` are the transcript's misheard spellings of `src` (proofread.ts and sentencing correct them). */
+export interface GlossaryTerm { src: string; zh: string; meaning?: string; user?: boolean; variants?: string[] }
 export interface GlossarySpeaker { name: string; zh?: string; role?: string }
 
 // ---- candidate terms --------------------------------------------------------------------------------------

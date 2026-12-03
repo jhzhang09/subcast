@@ -1,7 +1,8 @@
 /**
  * [INPUT]: depends on api (transcribe, blobs, translateTexts); ai.ts for batches and translateBatch; translationMemory.ts;
  *          translateQueue.ts for playhead order and seek settling; liveTranslate.ts for translation while transcribing;
- *          machinePlaceholder.ts (started with the listeners); ../store for the player and settings
+ *          machinePlaceholder.ts (started with the listeners); proofreadJob.ts (loaded on demand) for ASR proofreading;
+ *          ../store for the player and settings
  * [OUTPUT]: exports useJobs and the long-running jobs: startJobListeners, loadTranscript, generateTranscript, polishTranscript,
  *           translateEpisode, retranslateLine, onTranslationReset, autoTranslate, episodeContext, llmReady, concurrency, RATE_LIMIT/FATAL
  * [POS]: the job layer of src/lib: work that outlives any one screen (transcription and translation of an episode).
@@ -224,6 +225,55 @@ export async function polishTranscript(ep: Episode, tr: Transcript) {
   } finally {
     polishControllers.delete(ep.id);
     patch("polishing", ep.id, undefined);
+  }
+}
+
+/** Episodes being proofread this session (proofreadJob.ts marks finished texts, so a later session skips them). */
+const proofreading = new Set<string>();
+
+/** Resolves once the episode's translation run has wound down (at most 10 s). */
+function translationStopped(id: string): Promise<void> {
+  if (!useJobs.getState().translations[id]?.running) return Promise.resolve();
+  return new Promise((done) => {
+    const timer = window.setTimeout(finish, 10_000);
+    const off = useJobs.subscribe((s) => { if (!s.translations[id]?.running) finish(); });
+    function finish() { window.clearTimeout(timer); off(); done(); }
+  });
+}
+
+/** ASR proofreading runs beside the translation. When it corrected lines, the corrected transcript replaces the shown
+ *  one and translation restarts: unchanged lines come back from the translation memory (keyed by source text), so
+ *  only the corrected lines are translated again. Best effort: a failure leaves the original lines. */
+async function proofreadInBackground(ep: Episode, tr: Transcript) {
+  if (proofreading.has(ep.id) || useJobs.getState().polishing[ep.id] || !(await llmReady("translate"))) return;
+  proofreading.add(ep.id);
+  try {
+    const { runProofread } = await import("./proofreadJob");
+    const res = await runProofread(ep, tr);
+    if (!res || useJobs.getState().transcripts[ep.id] !== tr) return;
+    if (useJobs.getState().translations[ep.id]?.running) {
+      stopTranslation(ep.id);
+      await translationStopped(ep.id);
+    }
+    if (useJobs.getState().transcripts[ep.id] !== tr) return;
+    // The stopped run may still hold a pending save of its items: cancel it, then keep every translation except
+    // the corrected lines' (they translated the misheard text), so only those are asked again.
+    window.clearTimeout(saveTimers.get(ep.id));
+    const prev = useJobs.getState().translations[ep.id];
+    const changed = new Set(res.changed);
+    const items = res.transcript.segments.map((_, i) => (changed.has(i) ? null : prev?.items[i] ?? null));
+    useJobs.setState((s) => ({
+      translations: { ...s.translations, [ep.id]: { items, running: false, failed: 0, engine: prev?.engine } },
+      transcripts: { ...s.transcripts, [ep.id]: res.transcript },
+      transcriptUpdatedAt: { ...s.transcriptUpdatedAt, [ep.id]: Date.now() },
+    }));
+    // Saving the transcript dropped the translation blobs: write the kept lines back.
+    if (items.some((x) => x != null)) await api.setBlob(ep.id, "zh", JSON.stringify(items));
+    if (prev?.engine) await api.setBlob(ep.id, "zh-engine", prev.engine);
+    autoTranslate(ep);
+    useStore.getState().notify(t("已改正 {n} 处识别错误", { n: res.changed.length }));
+  } catch { /* the original lines stay */ } finally {
+    proofreading.delete(ep.id);
   }
 }
 
@@ -624,6 +674,7 @@ export function autoTranslate(ep: Episode) {
     const job = useJobs.getState().translations[ep.id];
     if (!job || job.running || job.error || job.items.every((x) => x != null)) return;
     if (await sentenceFirst(ep, t, job)) return;
+    void proofreadInBackground(ep, t);
     void translateEpisode(ep, t).catch((e) => patch("translations", ep.id, { ...useJobs.getState().translations[ep.id], running: false, error: rawErrorText(e) }));
   });
 }

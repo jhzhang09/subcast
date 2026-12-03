@@ -2714,6 +2714,7 @@ const dict: Record<string, string> = {
   "开始重新生成": "Start regeneration",
   "正在分析画面与停顿…": "Analyzing frames and pauses…",
   "已补全标点并重新断句": "Punctuation and sentence breaks restored",
+  "已改正 {n} 处识别错误": "Fixed {n} misheard words in the transcript",
   "未找到可用的 YouTube 字幕": "No usable YouTube captions found",
   "请先在设置里配置可用的 AI 模型": "Connect an AI model in Settings first",
   "无法获取视频总大小": "Could not determine video file size",
