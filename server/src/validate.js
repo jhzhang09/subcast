@@ -210,7 +210,9 @@ function finiteNonNeg(v, name) {
 }
 
 const round3 = (x) => Math.round(x * 1000) / 1000;
-const SEGMENT_FIELDS = new Set(['start', 'end', 'text']);
+// Apps 0.3.21–0.3.23 send word timings and speaker labels with each line. The library keeps only
+// start/end/text, so those two fields are accepted and dropped instead of failing the whole upload.
+const SEGMENT_FIELDS = new Set(['start', 'end', 'text', 'words', 'speaker']);
 
 function validateSegments(segs, duration) {
   if (!Array.isArray(segs) || segs.length < 1 || segs.length > MAX_SEGMENTS) {
