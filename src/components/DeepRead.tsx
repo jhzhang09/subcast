@@ -3,6 +3,7 @@ import { BookOpen, ExternalLink } from "lucide-react";
 import { SkeletonArticle } from "./Skeleton";
 import { ReadAlongControls, useReadAlongPage } from "./ReadAlong";
 import { ReadPrefsButton } from "./ReadPrefs";
+import { POSTER_FONTS, loadCss } from "../lib/poster";
 import { markSentences } from "../lib/sentences";
 import { useReadAlong } from "../lib/readAlong";
 import { episodePlatformLinks } from "../lib/sourceLinks";
@@ -40,6 +41,12 @@ const seconds = (t: string) => t.split(":").reduce((n, p) => n * 60 + Number(p),
 export function DeepRead({ ep, children, onMissing }: { ep: Episode; children?: React.ReactNode; onMissing?: () => void }) {
   const [html, setHtml] = useState<string | null | undefined>(undefined);
   useEffect(() => {
+    for (const id of ["serif", "kai"] as const) {
+      const f = POSTER_FONTS.find((x) => x.id === id);
+      if (f?.css) void loadCss(f.css).catch(() => {});
+    }
+  }, []);
+  useEffect(() => {
     let live = true;
     setHtml(undefined);
     api.getBlob(ep.id, "deep-read").then(async (cached) => {
@@ -70,7 +77,7 @@ export function DeepRead({ ep, children, onMissing }: { ep: Episode; children?: 
       </div>
       <article
         ref={article}
-        className="deep-body read-surface"
+        className="deep-body editorial read-surface"
         dangerouslySetInnerHTML={{ __html: marked.html }}
         onClick={(e) => {
           if (reading.onClick(e)) return;

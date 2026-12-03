@@ -47,9 +47,9 @@ export function QuotesPanel({
   const hasBilingual = quotes.some((q) => q.orig && q.orig !== q.zh);
 
   const generate = async (more = false) => {
-    const provider = providerFor(settings, "chat");
+    const provider = providerFor(settings, "default");
     if (!provider?.model) {
-      openSettings("model");
+      openSettings("ai");
       return;
     }
     abortRef.current?.abort();

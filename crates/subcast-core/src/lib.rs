@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod ai;
+pub mod ai_sync;
 pub mod align;
 pub mod anki;
 pub mod asr;
@@ -38,6 +39,9 @@ pub mod translate;
 pub mod vad;
 pub mod videoclip;
 pub mod vocab;
+pub mod wordalign;
+#[cfg(test)]
+mod wordalign_eval;
 pub mod youtube;
 
 pub use ctx::{CoreCtx, FnSink, NoopSink, ProgressEvent, ProgressSink};

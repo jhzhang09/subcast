@@ -13,7 +13,8 @@ import wechatQr from "../assets/about-wechat-qr.jpg";
 import rewardQr from "../assets/about-reward-qr.png";
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { api, errorText, llmChat, type CliStatus, type CloudAsr, type ModelInfo, type Provider } from "../lib/api";
-import { useStore } from "../store";
+import { defaultProviderId, useStore } from "../store";
+import { scheduleAutoSync } from "../lib/sync";
 import { useClipTools } from "../lib/clipTools";
 import { AgentConnectSettings } from "./AgentConnect";
 import { NetworkCheck } from "./NetworkCheck";
@@ -23,20 +24,25 @@ import { YouTubeAccount } from "./YouTubeAccount";
 import { useModelDownload } from "./TranscriptPanel";
 import { LANGS, systemLang, t, tk, tr, type LangSetting, IS_MAC, kbd, isChineseUi } from "../lib/i18n";
 import { ModelSettings } from "./ModelSettings";
+import { AlignerRow } from "./AlignerRow";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { ReadingSettings, Seg } from "./ReadingSettings";
 import { LearnSettings } from "./LearnSettings";
 import { TtsSettings } from "./TtsSettings";
 import { SyncSettings } from "./SyncSettings";
+import { MobileAppCard } from "./MobileAppCard";
 import { DOWNLOAD_PAGE, checkForUpdate, hasUpdate, installUpdate, useUpdate } from "../lib/updater";
 import { DefaultButton, KeyField, KeyRow, NO_AUTO } from "./KeyField";
 
 /** One DeepSeek key covers Q&A, translation, transcription and read-aloud; this switches them all over at once. */
 function DeepSeekEverywhere() {
   const { settings, saveSettings } = useStore(useShallow((s) => ({ settings: s.settings, saveSettings: s.saveSettings })));
+  const defId = defaultProviderId(settings);
+  const effTrans = settings.translateProvider || defId;
   const uses = [
-    { name: tk("问答"), on: settings.chatProvider === "deepseek" },
-    { name: tk("字幕翻译"), on: settings.translateProvider === "deepseek" && settings.translateMode !== "google" },
+    { name: tk("全局与问答"), on: (settings.chatProvider || defId) === "deepseek" },
+    { name: tk("精读与导读"), on: (settings.articleProvider || defId) === "deepseek" && (settings.guideProvider || defId) === "deepseek" },
+    { name: tk("字幕翻译"), on: effTrans === "deepseek" && settings.translateMode !== "google" },
     { name: tk("转写"), on: settings.asrEngine === "deepseek" },
     { name: tk("朗读"), on: settings.ttsEngine === "deepseek" },
   ];
@@ -51,7 +57,24 @@ function DeepSeekEverywhere() {
       <button
         className={`btn sm ${all ? "" : "primary"}`}
         disabled={all}
-        onClick={() => void saveSettings({ chatProvider: "deepseek", chatModel: "", translateProvider: "deepseek", translateMode: "auto", modelChosen: true, asrEngine: "deepseek", ttsEngine: "deepseek" })}
+        onClick={() => void saveSettings({
+          defaultProvider: "deepseek",
+          defaultModel: "",
+          chatProvider: "",
+          chatModel: "",
+          articleProvider: "",
+          articleModel: "",
+          guideProvider: "",
+          guideModel: "",
+          chaptersProvider: "",
+          chaptersModel: "",
+          translateProvider: "",
+          translateModel: "",
+          translateMode: "auto",
+          modelChosen: true,
+          asrEngine: "deepseek",
+          ttsEngine: "deepseek",
+        })}
       >
         {all ? t("已全部使用") : t("全部改用 DeepSeek")}
       </button>
@@ -74,7 +97,11 @@ function ProviderEditor({ p, onChange, onKeyChange }: { p: Provider; onChange: (
     try { if (key.trim()) await saveKey(); const ids = await api.listModels(p); setLive(ids); if (!ids.length) setTesting(t("这个服务没有返回模型列表，请手动填写")); }
     catch (e) { setTesting(errorText(e)); } finally { setFetching(false); }
   };
-  const saveKey = async () => { await api.setApiKey(p.id, key); setHasKey(!!key.trim()); setKey(""); onKeyChange?.(); };
+  const maybeSyncKey = () => {
+    const sy = useStore.getState().settings.sync;
+    if (sy?.cloudEnabled && sy?.syncApiKeys) scheduleAutoSync(2000);
+  };
+  const saveKey = async () => { await api.setApiKey(p.id, key); setHasKey(!!key.trim()); setKey(""); onKeyChange?.(); maybeSyncKey(); };
   const test = async () => {
     setTesting("…"); setTestOk(false);
     try {
@@ -83,7 +110,7 @@ function ProviderEditor({ p, onChange, onKeyChange }: { p: Provider; onChange: (
       setTesting(t("可用 ✓ {reply}", { reply: r.slice(0, 20) })); setTestOk(true);
     } catch (e) { setTesting(errorText(e)); }
   };
-  const forTranslate = settings.translateProvider === p.id && settings.translateMode !== "google";
+  const isGlobalDefault = defaultProviderId(settings) === p.id;
   return (
     <div className="provider-form">
       {p.needsKey && (
@@ -92,11 +119,11 @@ function ProviderEditor({ p, onChange, onKeyChange }: { p: Provider; onChange: (
             <p className="setup-title">API Key</p>
             {p.keyUrl && <button className="link-btn" onClick={() => openUrl(p.keyUrl!)}>{t("去官网申请")} <ExternalLink size={11} /></button>}
           </div>
-          <KeyRow key={p.id} has={hasKey} value={key} onValue={setKey} onSave={saveKey} onDelete={async () => { await api.setApiKey(p.id, ""); setHasKey(false); onKeyChange?.(); }} />
+          <KeyRow key={p.id} has={hasKey} value={key} onValue={setKey} onSave={saveKey} onDelete={async () => { await api.setApiKey(p.id, ""); setHasKey(false); onKeyChange?.(); maybeSyncKey(); }} />
         </div>
       )}
       <div className="setup-block">
-        <DefaultButton id={p.id} isDefault={forTranslate} />
+        <DefaultButton id={p.id} isDefault={isGlobalDefault} />
       </div>
       {p.id === "deepseek" && hasKey && <DeepSeekEverywhere />}
       <div className="row-actions">
@@ -280,6 +307,7 @@ export function SettingsView() {
                   {settings.cloudAsr[settings.asrEngine] && <CloudAsrEditor key={settings.asrEngine} a={settings.cloudAsr[settings.asrEngine]} onChange={(na) => saveSettings({ cloudAsr: { ...settings.cloudAsr, [na.id]: na } }, true)} />}
                 </>
               )}
+              {(settings.asrEngine === "local" || settings.asrEngine === "deepseek") && <AlignerRow />}
             </section>
           )}
           {section === "ai" && <ModelSettings ProviderEditor={ProviderEditor} />}
@@ -760,6 +788,7 @@ function About() {
         <button className="btn sm" onClick={() => openUrl(REPO)}><Github size={13} /> {t("源代码")}</button>
       </div>
       <HomeShowCard />
+      <MobileAppCard />
       <div className="about-qr">
         <div className="qr-card"><img src={wechatQr} alt={t("公众号二维码")} /><div><p className="qr-title">{t("关注公众号")}</p><p className="muted small">{t("微信搜索「向阳乔木推荐看」")}</p></div></div>
         <div className="qr-card"><img src={rewardQr} alt={t("赞赏码")} /><div><p className="qr-title">{t("请我喝杯咖啡")}</p><p className="muted small">{t("微信扫码赞赏")}</p></div></div>

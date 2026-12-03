@@ -904,9 +904,11 @@ async fn share_translation(
     engine: String,
     model: String,
     lang: Option<String>,
+    tier: Option<String>,
+    prompt_version: Option<u32>,
 ) -> Res<String> {
     guard::guarded(async move {
-        ops::share_translation(&state.ctx, &episode_id, &engine, &model, lang.as_deref()).await.map_err(e)
+        ops::share_translation(&state.ctx, &episode_id, &engine, &model, lang.as_deref(), tier.as_deref(), prompt_version).await.map_err(e)
     }).await
 }
 
@@ -927,6 +929,46 @@ async fn share_guide(
 ) -> Res<String> {
     guard::guarded(async move {
         ops::share_guide(&state.ctx, &episode_id, &text, &model, lang.as_deref()).await.map_err(e)
+    }).await
+}
+
+#[tauri::command]
+async fn shared_article(state: State<'_, AppState>, episode_id: String, lang: Option<String>) -> Res<Option<String>> {
+    guard::guarded(async move {
+        ops::shared_article(&state.ctx, &episode_id, lang.as_deref()).await.map_err(e)
+    }).await
+}
+
+#[tauri::command]
+async fn share_article(
+    state: State<'_, AppState>,
+    episode_id: String,
+    text: String,
+    model: String,
+    lang: Option<String>,
+) -> Res<String> {
+    guard::guarded(async move {
+        ops::share_article(&state.ctx, &episode_id, &text, &model, lang.as_deref()).await.map_err(e)
+    }).await
+}
+
+#[tauri::command]
+async fn shared_chapters(state: State<'_, AppState>, episode_id: String, lang: Option<String>) -> Res<Option<String>> {
+    guard::guarded(async move {
+        ops::shared_chapters(&state.ctx, &episode_id, lang.as_deref()).await.map_err(e)
+    }).await
+}
+
+#[tauri::command]
+async fn share_chapters(
+    state: State<'_, AppState>,
+    episode_id: String,
+    json: String,
+    model: String,
+    lang: Option<String>,
+) -> Res<String> {
+    guard::guarded(async move {
+        ops::share_chapters(&state.ctx, &episode_id, &json, &model, lang.as_deref()).await.map_err(e)
     }).await
 }
 
@@ -976,6 +1018,18 @@ fn delete_model(state: State<'_, AppState>, id: String) -> Res<()> {
     ops::delete_model(&state.ctx, &id).map_err(e)
 }
 
+/// Forced aligner (时间轴精对齐): download state and the user's switch, for the speech-recognition settings.
+#[tauri::command(async)]
+fn aligner_status(state: State<'_, AppState>) -> subcast_core::wordalign::Status {
+    ops::aligner_status(&state.ctx)
+}
+
+/// Starts or stops the background aligner download to match the setting; returns the new state at once.
+#[tauri::command]
+async fn aligner_ensure(state: State<'_, AppState>) -> Res<subcast_core::wordalign::Status> {
+    guard::guarded(async move { Ok(ops::aligner_ensure(&state.ctx)) }).await
+}
+
 // ---- stored data, llm, agents & settings -----------------------------------------------------------
 
 #[tauri::command(async)]
@@ -995,12 +1049,19 @@ fn get_settings(state: State<'_, AppState>) -> Res<Value> {
 
 #[tauri::command(async)]
 fn set_settings(state: State<'_, AppState>, settings: Value) -> Res<()> {
-    ops::set_settings(&state.ctx, &settings).map_err(e)
+    ops::set_settings(&state.ctx, &settings).map_err(e)?;
+    // The aligner switch or the recognition engine may have changed: start or stop its download to match.
+    // (Here, not in core: a short-lived CLI run must not start a 500 MB download.)
+    ops::aligner_ensure(&state.ctx);
+    Ok(())
 }
 
 #[tauri::command(async)]
-fn set_api_key(provider: String, key: String) -> Res<()> {
-    llm::set_key(&provider, key.trim()).map_err(e)
+fn set_api_key(state: State<'_, AppState>, provider: String, key: String) -> Res<()> {
+    let trimmed = key.trim();
+    llm::set_key(&provider, trimmed).map_err(e)?;
+    sync::record_api_key_timestamp(&state.ctx, &provider);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -1478,6 +1539,14 @@ pub fn run() {
             let _ = &ui;
             #[cfg(not(debug_assertions))]
             let ui_data = data.clone();
+            // Forced aligner: fetched in the background a while after launch when it is on and would be used.
+            {
+                let ctx = ctx.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    ops::aligner_ensure(&ctx);
+                });
+            }
             app.manage(AppState { ctx });
             #[cfg(not(debug_assertions))]
             {
@@ -1529,7 +1598,7 @@ pub fn run() {
         .invoke_handler(guard::catch_sync(tauri::generate_handler![
             add_subscription, refresh_show, load_more_episodes, refresh_all, list_shows, list_episodes, recent_episodes, get_episode, remove_show, remove_episode,
             set_progress, set_watched, mark_show_watched, mark_show_seen, library_stats, search_library, search_podcasts, search_show, load_transcript, fetch_official_transcript, transcribe, save_transcript, cancel_job, asr_models,
-            download_model, delete_model, get_blob, set_blob, get_settings, set_settings, set_api_key, has_api_key, llm_chat, translate_texts, shared_transcript, shared_exists, shared_guide, share_guide, asr_elsewhere, log_listen, listening_stats, rescan_models, youtube_subscriptions, youtube_subscriptions_from_cookies, extract_takeout_zip, open_privacy_settings, export_opml, local_agents, probe_agent, agent_models, warm_agent, share_translation, ui_ready, ui_check, refresh_config, youtube_stream, prepare_youtube, youtube_sign_in, youtube_signed_in, youtube_sign_out, network_check, youtube_tracks, use_youtube_track, youtube_channel_feed, qiaomu_detail, official_transcript_doc, preview_show, list_models, tts_speak, cached_show, save_image, learn_clip, save_text, export_anki, set_menu_labels,
+            download_model, delete_model, aligner_status, aligner_ensure, get_blob, set_blob, get_settings, set_settings, set_api_key, has_api_key, llm_chat, translate_texts, shared_transcript, shared_exists, shared_guide, share_guide, shared_article, share_article, shared_chapters, share_chapters, asr_elsewhere, log_listen, listening_stats, rescan_models, youtube_subscriptions, youtube_subscriptions_from_cookies, extract_takeout_zip, open_privacy_settings, export_opml, local_agents, probe_agent, agent_models, warm_agent, share_translation, ui_ready, ui_check, refresh_config, youtube_stream, prepare_youtube, youtube_sign_in, youtube_signed_in, youtube_sign_out, network_check, youtube_tracks, use_youtube_track, youtube_channel_feed, qiaomu_detail, official_transcript_doc, preview_show, list_models, tts_speak, cached_show, save_image, learn_clip, save_text, export_anki, set_menu_labels,
             app_update_check, app_update_download, app_update_install,
             shadow_start, shadow_stop, shadow_clear, shadow_ready, shadow_hear, open_mic_settings,
             download_episode, list_downloads, delete_download, clear_downloads, list_video_cache, cache_video, clear_video_cache, trim_video_cache, align_audio, save_time_map, list_audio_cache, audio_stream, local_media_url, youtube_audio_stream, share_polished, align_video, clear_audio_cache, storage_info, open_data_folder, reveal_download, clear_temp, full_notes, tts_synthesize, tts_system_voices, clear_tts_cache, local_tts_status, local_tts_install, local_tts_delete,

@@ -4,6 +4,7 @@ import { t, tk, type LangSetting } from "./i18n";
 export type TtsProtocol = TtsRequest["protocol"];
 export type ThemeSetting = "auto" | "light" | "dark";
 export type SubtitleOrder = "zh-first" | "orig-first";
+export type AiTask = "default" | "chat" | "article" | "guide" | "chapters" | "translate";
 export type LaunchTipFeature = "searchSubscribe" | "bilingualSub" | "aiQa" | "saveWord" | "exportClip";
 export interface LaunchTipsState {
   index: number;
@@ -23,6 +24,10 @@ export interface SyncSettings {
   autoSync: boolean;
   syncProgress: boolean;
   syncContent: boolean;
+  /** Sync non-secret AI routing & cloud provider metadata across devices. */
+  syncAiConfig: boolean;
+  /** Opt-in: sync cloud API keys exclusively over E2EE Cloud Sync (never iCloud/WebDAV). */
+  syncApiKeys: boolean;
 }
 export interface TtsVoice { id: string; name: string }
 export interface TtsService {
@@ -45,8 +50,14 @@ export interface TtsService {
 
 export interface Settings {
   providers: Record<string, Provider>;
+  /** Global default AI provider & optional model override; inherited by all tasks (including future features). */
+  defaultProvider?: string;
+  defaultModel?: string;
+  /** Optional per-task provider overrides ("" = follow global default). */
   chatProvider: string;
+  articleProvider?: string;
   guideProvider?: string;
+  chaptersProvider?: string;
   translateProvider: string;
   /** auto: the user's model when it is set up, else Google; google: always Google; llm: always the model. */
   translateMode: "auto" | "google" | "llm";
@@ -97,7 +108,6 @@ export interface Settings {
   /** Per-show intro/outro skip seconds (showId -> { intro?, outro? }). */
   showSkips?: Record<string, { intro?: number; outro?: number }>;
   /** Playback audio enhancements. */
-  trimSilence?: boolean;
   voiceBoost?: boolean;
   /** Remove non-pinned cached audio after an episode finishes playing. */
   autoCacheClean?: boolean;
@@ -122,6 +132,8 @@ export interface Settings {
   playbackRate: number;
   /** "local", or the id of a cloud transcription service. */
   asrEngine: string;
+  /** 时间轴精对齐: time sentences by the forced aligner's word times (downloaded in the background). */
+  asrAlign: boolean;
   cloudAsr: Record<string, CloudAsr>;
   /** Active TTS engine id ("edge", "local", "system", "doubao", "mimo", "qwen", "openai", "siliconflow", "minimax", "elevenlabs", "custom"). */
   ttsEngine: string;
@@ -131,12 +143,28 @@ export interface Settings {
   /** Legacy Doubao fields kept synced for older versions. */
   ttsVoice: string;
   ttsResource: string;
-  /** The chat model picked in the chat box; "" means the chat provider's own model. */
+  /** The chat model override picked in the chat box or Settings; "" follows the global default/provider model. */
   chatModel: string;
-  /** Optional model override for guides / deep articles ("" follows chat/provider). */
+  /** Optional model override for AI long-form deep-read articles ("" follows global default / provider). */
+  articleModel?: string;
+  /** Optional model override for AI episode guides ("" follows global default / provider). */
   guideModel?: string;
-  /** Optional model override for subtitle translation ("" uses the translate provider's model). */
+  /** Optional model override for AI chapter generation ("" follows global default / provider). */
+  chaptersModel?: string;
+  /** Optional model override for subtitle translation ("" follows global default / provider). */
   translateModel?: string;
+  /** Epoch ms of latest AI provider/model config edit (for cross-device LWW sync). */
+  aiConfigUpdatedAt?: number;
+  /** Background refine tier (refineJob.ts); unset follows translateQuality "best". */
+  refine?: boolean;
+  /** Concurrent scene workers for background refine (undefined/0 = auto by provider, 1..8 = explicit). */
+  refineConcurrency?: number;
+  /** Thinking mode for the refine critic/verifier ("off" by default for speed). */
+  refineThinking?: "off" | "auto" | "high";
+  /** Model for the refine rewrite, same provider as translation ("" = the translate model). */
+  refineModel?: string;
+  /** Model for the refine critic ("" = the refine model). */
+  reviewModel?: string;
   /** A standing instruction added to every question. */
   chatPrompt: string;
   chatPromptOn: boolean;
@@ -479,13 +507,19 @@ export const DEFAULT_SYNC: SyncSettings = {
   autoSync: true,
   syncProgress: true,
   syncContent: true,
+  syncAiConfig: true,
+  syncApiKeys: false,
 };
 
 export const DEFAULTS: Settings = {
   providers: Object.fromEntries(PRESETS.map((p) => [p.id, p])),
-  chatProvider: "deepseek",
+  defaultProvider: "deepseek",
+  defaultModel: "",
+  chatProvider: "",
+  articleProvider: "",
   guideProvider: "",
-  translateProvider: "deepseek",
+  chaptersProvider: "",
+  translateProvider: "",
   translateMode: "auto",
   onboarded: false,
   proxy: "",
@@ -500,6 +534,7 @@ export const DEFAULTS: Settings = {
   subtitleMode: "bilingual",
   playbackRate: 1,
   asrEngine: "local",
+  asrAlign: true,
   cloudAsr: Object.fromEntries(ASR_SERVICES.map((a) => [a.id, a])),
   ttsEngine: "system",
   ttsServices: Object.fromEntries(TTS_SERVICES.map((s) => [s.id, s])),
@@ -507,8 +542,11 @@ export const DEFAULTS: Settings = {
   ttsVoice: "zh_female_vv_uranus_bigtts",
   ttsResource: "seed-tts-2.0",
   chatModel: "",
+  articleModel: "",
   guideModel: "",
+  chaptersModel: "",
   translateModel: "",
+  aiConfigUpdatedAt: 0,
   chatPrompt: "",
   chatPromptOn: true,
   quickPrompts: null,
@@ -519,7 +557,6 @@ export const DEFAULTS: Settings = {
   readPaper: "default",
   showRates: {},
   showSkips: {},
-  trimSilence: false,
   voiceBoost: false,
   autoCacheClean: false,
   autoVideoCache: true,
@@ -554,6 +591,9 @@ export async function loadSettings(): Promise<Settings> {
   // Keep presets' metadata (key links, suggestions) current while keeping what the user edited.
   const providers: Record<string, Provider> = {};
   for (const p of PRESETS) providers[p.id] = { ...p, ...(raw.providers?.[p.id] ?? {}), keyUrl: p.keyUrl, models: p.models, needsKey: p.needsKey, name: p.name, group: p.group };
+  for (const [id, p] of Object.entries(raw.providers ?? {})) {
+    if (!providers[id] && p) providers[id] = p;
+  }
   const cloudAsr: Record<string, CloudAsr> = {};
   for (const a of ASR_SERVICES) cloudAsr[a.id] = { ...a, ...(raw.cloudAsr?.[a.id] ?? {}), name: a.name, note: a.note, models: a.models, keyUrl: a.keyUrl, needsKey: a.needsKey, protocol: a.protocol };
   const ttsServices: Record<string, TtsService> = {};
@@ -587,7 +627,35 @@ export async function loadSettings(): Promise<Settings> {
     ...(raw.launchTips?.lastIntroDay ? { lastIntroDay: raw.launchTips.lastIntroDay } : {}),
   };
   const introSeen = raw.introSeen ?? (raw.onboarded === true);
-  return migrate({ ...DEFAULTS, ...raw, providers, cloudAsr, ttsEngine, ttsServices, sync, launchTips, introSeen });
+  // Migrate pre-defaultProvider configs cleanly without changing any active routing behavior.
+  const hasExplicitDefault = Boolean(raw.defaultProvider);
+  const defaultProvider = raw.defaultProvider || raw.chatProvider || "deepseek";
+  const defaultModel = hasExplicitDefault ? (raw.defaultModel ?? "") : (raw.defaultModel ?? raw.chatModel ?? "");
+  const chatProvider = hasExplicitDefault ? (raw.chatProvider ?? "") : "";
+  const chatModel = hasExplicitDefault ? (raw.chatModel ?? "") : "";
+  const translateProvider = !hasExplicitDefault && raw.translateProvider === defaultProvider && !raw.translateModel
+    ? ""
+    : (raw.translateProvider ?? "");
+  const guideProvider = !hasExplicitDefault && raw.guideProvider === defaultProvider && !raw.guideModel
+    ? ""
+    : (raw.guideProvider ?? "");
+  return migrate({
+    ...DEFAULTS,
+    ...raw,
+    defaultProvider,
+    defaultModel,
+    chatProvider,
+    chatModel,
+    translateProvider,
+    guideProvider,
+    providers,
+    cloudAsr,
+    ttsEngine,
+    ttsServices,
+    sync,
+    launchTips,
+    introSeen,
+  });
 }
 
 export type SubtitleMode = "bilingual" | "original" | "translation" | "off";
