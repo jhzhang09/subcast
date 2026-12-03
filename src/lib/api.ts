@@ -226,6 +226,7 @@ export const api = {
   /** The local file with one sentence of an episode in the speaker's voice (made once, then reused). */
   learnClip: (episodeId: string, start: number, end: number) => invoke<string>("learn_clip", { episodeId, start, end }),
   saveText: (path: string, text: string) => invoke<void>("save_text", { path, text }),
+  exportPdf: (path: string, title: string, html: string) => invoke<void>("export_pdf", { path, title, html }),
   /** Writes an Anki package; resolves to how many notes carry their sentence audio. */
   exportAnki: (path: string, deck: string, model: string, notes: AnkiNote[]) => invoke<number>("export_anki", { path, deck, model, notes }),
   cachedShow: (input: string) => invoke<{ show: Show; episodes: Episode[]; fetchedAt: number } | null>("cached_show", { input }),

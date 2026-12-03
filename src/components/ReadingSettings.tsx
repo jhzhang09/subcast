@@ -107,6 +107,14 @@ export function ReadingSettings() {
             </div>
           </div>
         </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={(settings.readStamps ?? "show") !== "hide"}
+            onChange={(e) => save({ readStamps: e.target.checked ? "show" : "hide" })}
+          />{" "}
+          {t("显示正文中的时间戳（按 T 快速切换）")}
+        </label>
       </section>
 
       <section className="setup-block">

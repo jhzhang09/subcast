@@ -2,18 +2,19 @@
 import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Type } from "lucide-react";
-import { t } from "../lib/i18n";
+import { IS_MAC, t } from "../lib/i18n";
 import { useStore } from "../store";
 import { Popover } from "./Popover";
 import { Tooltip } from "./Tooltip";
 
 export function ReadPrefsButton() {
-  const { readFont, readSize, readLeading, readPaper, saveSettings } = useStore(
+  const { readFont, readSize, readLeading, readPaper, readStamps, saveSettings } = useStore(
     useShallow((s) => ({
       readFont: s.settings.readFont ?? "sans",
       readSize: s.settings.readSize ?? "md",
       readLeading: s.settings.readLeading ?? "normal",
       readPaper: s.settings.readPaper ?? "default",
+      readStamps: s.settings.readStamps ?? "show",
       saveSettings: s.saveSettings,
     })),
   );
@@ -25,7 +26,7 @@ export function ReadPrefsButton() {
       <Tooltip label={t("阅读排版")} disabled={open}>
         <button
           type="button"
-          className={`btn ghost sm ${open ? "on" : ""}`}
+          className={`btn ghost sm read-prefs-btn ${open ? "on" : ""}`}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
@@ -98,6 +99,20 @@ export function ReadPrefsButton() {
               ))}
             </div>
           </div>
+          <div className="rp-row">
+            <span className="rp-label">{t("时间戳")}</span>
+            <div className="seg-control sm">
+              {([
+                ["show", t("显示")],
+                ["hide", t("隐藏")],
+              ] as const).map(([id, label]) => (
+                <button key={id} type="button" className={readStamps === id ? "on" : ""} onClick={() => void saveSettings({ readStamps: id })}>
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="rp-hint">{t("按 T 随时切换；隐藏时按住 {key} 可临时查看", { key: IS_MAC ? "⌥" : "Alt" })}</p>
       </Popover>
     </div>
   );

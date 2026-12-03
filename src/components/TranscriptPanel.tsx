@@ -10,6 +10,7 @@ import { ReadAloudSettings } from "./ReadAloud";
 import { RatePicker } from "./RatePicker";
 import { isKeyError } from "../lib/tts";
 import { startZhRead, stopZhRead, useZhRead } from "../lib/zhRead";
+import { buildBlocks, onClock, render, type SubContent } from "../lib/subexport";
 import { SubtitleExport } from "./SubtitleExport";
 import type { EpisodeContext } from "../lib/ai";
 import { recordShowGlossary } from "../lib/showGlossary";
@@ -747,6 +748,26 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
     void navigator.clipboard.writeText(txt).then(() => useStore.getState().notify(t("已复制")));
   }, [segments, translation?.items]);
 
+  const [copiedAll, setCopiedAll] = useState(false);
+  const copyAllTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (copyAllTimer.current != null) window.clearTimeout(copyAllTimer.current); }, []);
+  useEffect(() => { setCopiedAll(false); }, [ep.id]);
+  const copyAll = useCallback(() => {
+    if (!segments.length) return;
+    const hasZh = !!translation?.items?.some((x) => !!x?.trim());
+    const content: SubContent = mode === "off" ? (hasZh ? "bilingual" : "original") : (!hasZh ? "original" : mode);
+    const a = useStore.getState().align;
+    const clock = a?.id === ep.id ? a.map : null;
+    const blocks = onClock(buildBlocks(segments, translation?.items, content), clock);
+    const out = render("txt", [], blocks, { title: ep.title, show: ep.showTitle, url: ep.link }, settings.subtitleOrder === "orig-first");
+    void navigator.clipboard.writeText(out).then(() => {
+      setCopiedAll(true);
+      if (copyAllTimer.current != null) window.clearTimeout(copyAllTimer.current);
+      copyAllTimer.current = window.setTimeout(() => setCopiedAll(false), 1400);
+      useStore.getState().notify(t("字幕已复制"));
+    }).catch(() => useStore.getState().notify(t("复制失败，请重试")));
+  }, [ep.id, ep.title, ep.showTitle, ep.link, mode, segments, translation?.items, settings.subtitleOrder]);
+
   const onPosterLine = useCallback((idx: number) => {
     const seg = segments[idx];
     if (!seg) return;
@@ -824,6 +845,13 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
           {hlLoading ? <Loader2 size={13} className="spin" /> : <Sparkles size={13} />}
           <span>{t("高光")}</span>
           {hlBundle?.clips.length ? <span className="hl-badge">{hlBundle.clips.length}</span> : null}
+        </button>
+      </Tooltip>
+    )}
+    {total > 0 && (
+      <Tooltip label={copiedAll ? t("已复制") : t("复制全文")}>
+        <button type="button" className="icon-btn" aria-label={t("复制全文")} onClick={copyAll}>
+          {copiedAll ? <Check size={15} className="copy-check-svg" /> : <Copy size={15} />}
         </button>
       </Tooltip>
     )}

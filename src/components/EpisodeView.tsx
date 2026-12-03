@@ -16,7 +16,7 @@ class PanelBoundary extends Component<{ children: ReactNode }, { error: string |
     ) : this.props.children;
   }
 }
-import { ArrowDownToLine, BookOpen, Captions, Check, ChevronDown, Copy, Download, ListPlus, ListStart, Quote, ScrollText, ExternalLink, MessageCircle, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, FolderOpen, Sparkles, Trash2, Youtube, Bookmark, Pause, Loader2 } from "lucide-react";
+import { ArrowDownToLine, BookOpen, Captions, Check, ChevronDown, Copy, Download, FileDown, ListPlus, ListStart, Quote, ScrollText, ExternalLink, MessageCircle, MoreHorizontal, PanelRightClose, PanelRightOpen, Play, Plus, FolderOpen, Sparkles, Trash2, Youtube, Bookmark, Pause, Loader2 } from "lucide-react";
 import { DoneCheck } from "./Illustrations";
 import { Splitter } from "./Splitter";
 import { DeepRead } from "./DeepRead";
@@ -37,6 +37,7 @@ import { Tooltip } from "./Tooltip";
 import { summarizeSnip } from "../lib/ai";
 import { generateAndSaveChapters, loadEpisodeChapters, useChapters } from "../lib/chapters";
 import { exportEpisodeMarkdown } from "../lib/exportMd";
+import { exportEpisodePdf } from "../lib/exportPdf";
 import { addNote, useNotes } from "../lib/notes";
 import { useQuotes } from "../lib/quotes";
 import { episodePlatformLinks } from "../lib/sourceLinks";
@@ -499,12 +500,13 @@ function useShowSubscription(ep: Episode) {
 }
 
 /** Overflow menu on the episode header so secondary actions never crowd the title. */
-function EpisodeMoreMenu({ ep, isCurrent, watched, sub, onExportMd, onGenerateChapters, hasAiContext, chaptersBusy, onSnip, snipBusy, hasTranscript }: {
+function EpisodeMoreMenu({ ep, isCurrent, watched, sub, onExportMd, onExportPdf, onGenerateChapters, hasAiContext, chaptersBusy, onSnip, snipBusy, hasTranscript }: {
   ep: Episode;
   isCurrent: boolean;
   watched: boolean;
   sub: ReturnType<typeof useShowSubscription>;
   onExportMd: (mode: "save" | "copy") => void;
+  onExportPdf: () => void;
   onGenerateChapters: () => void;
   hasAiContext: boolean;
   chaptersBusy: boolean;
@@ -556,6 +558,9 @@ function EpisodeMoreMenu({ ep, isCurrent, watched, sub, onExportMd, onGenerateCh
           </button>
           <button role="menuitem" onClick={() => { setOpen(false); onExportMd("save"); }}>
             <Download size={14} /> {t("导出 Markdown 笔记…")}
+          </button>
+          <button role="menuitem" onClick={() => { setOpen(false); onExportPdf(); }}>
+            <FileDown size={14} /> {t("导出 PDF 笔记…")}
           </button>
           <button role="menuitem" onClick={() => { setOpen(false); onExportMd("copy"); }}>
             <Copy size={14} /> {t("复制 Markdown")}
@@ -899,6 +904,18 @@ function EpisodeBody({ ep, tab, setTab, startAudio }: { ep: Episode; tab: Tab; s
       mode: modeArg,
     }).catch((e) => useStore.getState().notify(errorText(e)));
   };
+  const exportPdf = () => {
+    const epNotes = useNotes.getState().items.filter((n) => n.episodeId === ep.id);
+    const epQuotes = useQuotes.getState().byEpisode[ep.id]?.quotes;
+    void exportEpisodePdf(ep, {
+      show: epShow,
+      notes: epNotes,
+      quotes: epQuotes,
+      chapters,
+      segments: transcript?.segments,
+      translation: translation?.items,
+    }).catch((e) => useStore.getState().notify(t("导出 PDF 失败：{error}", { error: errorText(e) })));
+  };
   // Video first; the audio file is the fallback (and a choice, for listening without the picture).
   const activeIsAudioOnly = useStore((s) => s.current?.id === ep.id && !s.current.videoId);
   const [audioMode, setAudioMode] = useState(() => startAudio || activeIsAudioOnly);
@@ -1002,6 +1019,7 @@ function EpisodeBody({ ep, tab, setTab, startAudio }: { ep: Episode; tab: Tab; s
               watched={watched}
               sub={sub}
               onExportMd={exportMd}
+              onExportPdf={exportPdf}
               onGenerateChapters={generateChapters}
               hasAiContext={hasAiContext}
               chaptersBusy={chaptersBusy}

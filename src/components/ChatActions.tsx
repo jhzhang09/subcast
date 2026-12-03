@@ -1,7 +1,8 @@
 // Actions on Q&A messages (copy three ways, retry, edit, delete) and the conversation history menu.
 import { useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Copy, History, Pencil, RefreshCw, Trash2, Download } from "lucide-react";
-import type { ChatMessage, Episode } from "../lib/api";
+import { Check, ChevronDown, Copy, FileDown, History, Pencil, RefreshCw, Trash2, Download } from "lucide-react";
+import { errorText, type ChatMessage, type Episode } from "../lib/api";
+import { exportChatPdf } from "../lib/exportPdf";
 import { date } from "../lib/format";
 import { t } from "../lib/i18n";
 import { showName } from "../lib/picks";
@@ -147,6 +148,7 @@ export function HistoryMenu({ archive, ep, current, onRestore, onDelete }: { arc
           ))}
         </div>
         {current.length > 0 && <button type="button" className="mp-foot" onClick={() => { setOpen(false); void toClipboard(exportChat(current, ep)); }}><Download size={14} /> {t("复制当前对话为 Markdown")}</button>}
+        {current.length > 0 && <button type="button" className="mp-foot" onClick={() => { setOpen(false); void exportChatPdf(current, ep).catch((e) => useStore.getState().notify(t("导出 PDF 失败：{error}", { error: errorText(e) }))); }}><FileDown size={14} /> {t("导出当前对话为 PDF…")}</button>}
       </Popover>
     </div>
   );

@@ -103,6 +103,8 @@ export interface Settings {
   readSize?: "sm" | "md" | "lg";
   readLeading?: "tight" | "normal" | "loose";
   readPaper?: "default" | "paper";
+  /** Show or hide inline prose timestamps in DeepRead, Guide, and AI Q&A. */
+  readStamps?: "show" | "hide";
   /** Per-show playback rate memory (showId -> rate). */
   showRates?: Record<string, number>;
   /** Per-show intro/outro skip seconds (showId -> { intro?, outro? }). */
@@ -555,6 +557,7 @@ export const DEFAULTS: Settings = {
   readSize: "md",
   readLeading: "normal",
   readPaper: "default",
+  readStamps: "show",
   showRates: {},
   showSkips: {},
   voiceBoost: false,

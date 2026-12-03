@@ -11,7 +11,9 @@
 use once_cell::sync::Lazy;
 use regex::Regex;
 
-pub const BUDGET_QWEN: usize = 1200;
+// CrispASR re-prefills --context on every ~30s internal slice without cross-slice KV caching; keep it concise
+// and let --hotwords carry long lists of proper nouns.
+pub const BUDGET_QWEN: usize = 240;
 pub const BUDGET_DOUBAO: usize = 700;
 pub const BUDGET_PROMPT: usize = 160;
 /// CrispASR `--hotwords` is one comma-separated list; asr.rs passes at most this many.
@@ -102,7 +104,16 @@ pub fn background(m: &Meta, limit: usize) -> String {
     let (head, chapters, description) = compose(m);
     let mut parts = Vec::new();
     if !head.is_empty() { parts.push(head.join("。")); }
-    if !chapters.is_empty() { parts.push(format!("章节：{}", chapters.join("；"))); } // i18n-ignore (sent to the recogniser)
+    if !chapters.is_empty() {
+        let mut chap = format!("章节：{}", chapters.join("；")); // i18n-ignore (sent to the recogniser)
+        if !description.is_empty() {
+            let chap_cap = (limit / 3).max(40);
+            if chap.chars().count() > chap_cap {
+                chap = format!("{}…", take_chars(&chap, chap_cap - 1));
+            }
+        }
+        parts.push(chap);
+    }
     parts.extend(description);
     let mut out = String::new();
     for part in parts {
@@ -219,6 +230,21 @@ mod tests {
         assert!(b.starts_with("EP12 曾鸣：AI 时代的组织。乔木播客\n章节：智能商业"), "{b}");
         assert!(b.contains("曾鸣，湖畔大学"));
         assert!(background(&meta(), 30).chars().count() <= 30);
+    }
+    #[test]
+    fn background_reserves_room_for_description_when_chapters_are_long() {
+        let m = Meta {
+            title: "EP36 AI 在用：艺术家".into(),
+            show: "诗梳风".into(),
+            description: "今天的嘉宾是多媒体艺术家胡介鸣。胡老师 1957 年生于上海。".into(),
+            chapters: (1..=14)
+                .map(|i| format!("第{i}章：从画画到电脑交互装置与生成艺术的深度探讨内容"))
+                .collect(),
+        };
+        let b = background(&m, BUDGET_QWEN);
+        assert!(b.chars().count() <= BUDGET_QWEN);
+        assert!(b.contains("胡介鸣"), "{b}");
+        assert!(b.contains("章节："), "{b}");
     }
     #[test]
     fn prompt_ends_with_the_title() {

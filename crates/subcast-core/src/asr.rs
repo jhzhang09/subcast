@@ -1552,6 +1552,36 @@ pub async fn run_crispasr(bin: &Path, model: &Path, wav: &Path, language: &str, 
     run_crispasr_one(bin, model, wav, 0.0, samples.as_deref(), language, ctx, cancel, on_progress).await
 }
 
+fn crisp_stream_chunks(samples: &[f32]) -> Vec<(f64, f64, usize, usize)> {
+    let total_secs = samples.len() as f64 / 16_000.0;
+    let mut chunks: Vec<(f64, f64, usize, usize)> = if total_secs <= 60.0 {
+        crate::vad::split_audio_chunks(samples, 16_000, 35.0, 60.0)
+    } else if let Some(&(s0, e0, si0, ei0)) = crate::vad::split_audio_chunks(samples, 16_000, 35.0, 50.0).first() {
+        let mut all = vec![(s0, e0, si0, ei0)];
+        let mut cursor_idx = ei0;
+        let mut cursor_sec = e0;
+        if samples.len().saturating_sub(cursor_idx) > 180 * 16_000 {
+            if let Some(&(s1, e1, si1, ei1)) = crate::vad::split_audio_chunks(&samples[cursor_idx..], 16_000, 120.0, 150.0).first() {
+                all.push((cursor_sec + s1, cursor_sec + e1, cursor_idx + si1, cursor_idx + ei1));
+                cursor_idx += ei1;
+                cursor_sec += e1;
+            }
+        }
+        if cursor_idx < samples.len() {
+            for (rs, re, rsi, rei) in crate::vad::split_audio_chunks(&samples[cursor_idx..], 16_000, 300.0, 360.0) {
+                all.push((cursor_sec + rs, cursor_sec + re, cursor_idx + rsi, cursor_idx + rei));
+            }
+        }
+        all
+    } else {
+        vec![]
+    };
+    if chunks.is_empty() && !samples.is_empty() {
+        chunks.push((0.0, total_secs, 0, samples.len()));
+    }
+    chunks
+}
+
 /// Streams Qwen3-ASR over VAD-bounded chunks from in-memory 16k PCM (zero double WAV decode, fast ~4s TTFT).
 pub async fn run_crispasr_stream(
     bin: &Path,
@@ -1564,27 +1594,8 @@ pub async fn run_crispasr_stream(
     mut on_progress: impl FnMut(f64),
     mut on_segment: impl FnMut(Segment),
 ) -> Result<Vec<Segment>> {
-    let total_secs = samples.len() as f64 / 16_000.0;
-    let mut chunks: Vec<(f64, f64, usize, usize)> = if total_secs <= 60.0 {
-        crate::vad::split_audio_chunks(samples, 16_000, 35.0, 60.0)
-    } else {
-        let first = crate::vad::split_audio_chunks(samples, 16_000, 35.0, 50.0);
-        if let Some(&(s0, e0, si0, ei0)) = first.first() {
-            let mut all = vec![(s0, e0, si0, ei0)];
-            if ei0 < samples.len() {
-                for (rs, re, rsi, rei) in crate::vad::split_audio_chunks(&samples[ei0..], 16_000, 120.0, 165.0) {
-                    all.push((e0 + rs, e0 + re, ei0 + rsi, ei0 + rei));
-                }
-            }
-            all
-        } else {
-            vec![]
-        }
-    };
-    if chunks.is_empty() && !samples.is_empty() {
-        chunks.push((0.0, total_secs, 0, samples.len()));
-    }
-    let total_chunks = chunks.len().max(1) as f64;
+    let chunks = crisp_stream_chunks(samples);
+    let total_samples = samples.len().max(1) as f64;
     let mut out = Vec::new();
     for (ci, (c_start, _c_end, s_idx, e_idx)) in chunks.into_iter().enumerate() {
         if cancel.load(Ordering::Relaxed) { return Err(anyhow!("已取消")); }
@@ -1593,8 +1604,8 @@ pub async fn run_crispasr_stream(
         let wav_path = chunk_wav.clone();
         let slice_vec = slice.to_vec();
         tokio::task::spawn_blocking(move || write_wav(&wav_path, &slice_vec)).await??;
-        let base_p = ci as f64 / total_chunks;
-        let span_p = 1.0 / total_chunks;
+        let base_p = s_idx as f64 / total_samples;
+        let span_p = e_idx.saturating_sub(s_idx) as f64 / total_samples;
         let segs = run_crispasr_one(
             bin,
             model,
@@ -2376,5 +2387,33 @@ mod ytdlp_version_tests {
         let mut values = Vec::new();
         while let Ok(v) = rx.try_recv() { values.push(v); }
         assert_eq!(values, vec![0.425, 1.0]);
+    }
+}
+
+#[cfg(test)]
+mod crisp_stream_tests {
+    use super::crisp_stream_chunks;
+
+    #[test]
+    fn crisp_stream_chunks_ramps_up_and_covers_long_audio() {
+        let samples: Vec<f32> = (0..55 * 60 * 16_000)
+            .map(|i| {
+                let sec = i / 16_000;
+                let in_pause = matches!(sec, 42 | 175) || (sec >= 475 && (sec - 475) % 300 == 0);
+                if in_pause { 0.0 } else if (i / 16) % 2 == 0 { 0.25 } else { -0.25 }
+            })
+            .collect();
+        let chunks = crisp_stream_chunks(&samples);
+        assert!((9..=14).contains(&chunks.len()), "got {} chunks", chunks.len());
+        assert_eq!(chunks.first().unwrap().2, 0);
+        assert_eq!(chunks.last().unwrap().3, samples.len());
+        for w in chunks.windows(2) {
+            assert!(w[1].2 <= w[0].3 && w[0].3 - w[1].2 <= 1, "bad boundary: {:?} -> {:?}", w[0], w[1]);
+        }
+        assert!(chunks[0].1 - chunks[0].0 <= 55.0);
+        assert!(chunks[1].1 - chunks[1].0 <= 155.0);
+        for c in &chunks[2..] {
+            assert!(c.1 - c.0 <= 365.0);
+        }
     }
 }

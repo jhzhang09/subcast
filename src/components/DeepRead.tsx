@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, ExternalLink } from "lucide-react";
 import { SkeletonArticle } from "./Skeleton";
-import { ReadAlongControls, useReadAlongPage } from "./ReadAlong";
+import { ArticleMoreMenu } from "./ArticleActions";
+import { CopyMenu } from "./ChatActions";
+import { ReadAlongControls, ReadAlongProgress, useReadAlongPage } from "./ReadAlong";
 import { ReadPrefsButton } from "./ReadPrefs";
+import { saveMarkdownFile } from "../lib/exportMd";
+import { cleanArticleHtmlForPrint, savePdfDocument } from "../lib/exportPdf";
 import { POSTER_FONTS, loadCss } from "../lib/poster";
 import { markSentences } from "../lib/sentences";
 import { useReadAlong } from "../lib/readAlong";
+import { date, duration } from "../lib/format";
 import { episodePlatformLinks } from "../lib/sourceLinks";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type Episode } from "../lib/api";
@@ -34,6 +38,96 @@ function sanitize(html: string): string {
   return doc.body.firstElementChild!.innerHTML;
 }
 
+/** Converts sanitized deep-read HTML into Markdown with `[mm:ss]` stamps so CopyMenu's three copy modes work. */
+function htmlToMarkdown(cleanHtml: string): string {
+  const doc = new DOMParser().parseFromString(`<div>${cleanHtml}</div>`, "text/html");
+  const root = doc.body.firstElementChild;
+  if (!root) return "";
+
+  const walk = (node: Node, inPre = false): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const v = node.textContent ?? "";
+      return inPre ? v : v.replace(/\s+/g, " ");
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return "";
+    const el = node as HTMLElement;
+    const stamp = el.getAttribute("data-t");
+    if (stamp && /^[\d:]+$/.test(stamp)) return ` [${stamp}] `;
+
+    const tag = el.tagName;
+    if (tag === "BR") return "\n";
+    if (tag === "HR") return "\n\n---\n\n";
+    if (tag === "PRE") {
+      const code = el.textContent?.replace(/\n+$/, "") ?? "";
+      return `\n\n\`\`\`\n${code}\n\`\`\`\n\n`;
+    }
+    if (tag === "CODE") {
+      return `\`${el.textContent ?? ""}\``;
+    }
+
+    const inner = Array.from(el.childNodes).map((c) => walk(c, inPre)).join("");
+    switch (tag) {
+      case "H2":
+      case "H3":
+      case "H4": {
+        const level = Number(tag[1]);
+        const body = inner.trim();
+        return body ? `\n\n${"#".repeat(level)} ${body}\n\n` : "";
+      }
+      case "P":
+      case "ASIDE":
+      case "FIGURE":
+      case "FIGCAPTION": {
+        const body = inner.trim();
+        return body ? `\n\n${body}\n\n` : "";
+      }
+      case "BLOCKQUOTE": {
+        const body = inner.trim();
+        if (!body) return "";
+        return `\n\n${body.split("\n").map((l) => `> ${l}`.trimEnd()).join("\n")}\n\n`;
+      }
+      case "UL":
+      case "OL": {
+        let idx = 0;
+        const items = Array.from(el.children)
+          .filter((c) => c.tagName === "LI")
+          .map((li) => {
+            idx += 1;
+            const prefix = tag === "OL" ? `${idx}. ` : "- ";
+            const body = Array.from(li.childNodes).map((c) => walk(c, inPre)).join("").trim();
+            return body ? `${prefix}${body}` : "";
+          })
+          .filter(Boolean);
+        return items.length ? `\n\n${items.join("\n")}\n\n` : "";
+      }
+      case "STRONG":
+      case "B": {
+        const body = inner.trim();
+        return body ? `**${body}**` : "";
+      }
+      case "EM":
+      case "I": {
+        const body = inner.trim();
+        return body ? `*${body}*` : "";
+      }
+      case "A": {
+        const href = el.getAttribute("href");
+        const body = inner.trim();
+        return href && /^https?:/.test(href) && body ? `[${body}](${href})` : inner;
+      }
+      default:
+        return inner;
+    }
+  };
+
+  return walk(root)
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 const seconds = (t: string) => t.split(":").reduce((n, p) => n * 60 + Number(p), 0);
 
 /** The 乔木精读 article for an episode, cached after the first fetch. */
@@ -56,24 +150,42 @@ export function DeepRead({ ep, children, onMissing }: { ep: Episode; children?: 
     return () => { live = false; };
   }, [ep.id]);
   useEffect(() => { if (html === null) onMissing?.(); }, [html]);
+  const cleanHtml = useMemo(() => (html ? sanitize(html) : ""), [html]);
   // Each sentence marked, so 朗读 can highlight it and a click can read from it.
-  const marked = useMemo(() => (html ? markSentences(sanitize(html)) : { html: "", sentences: [] }), [html]);
+  const marked = useMemo(() => (cleanHtml ? markSentences(cleanHtml) : { html: "", sentences: [] }), [cleanHtml]);
+  const markdown = useMemo(() => (cleanHtml ? htmlToMarkdown(cleanHtml) : ""), [cleanHtml]);
   const owner = `deep:${ep.id}`;
   const article = useRef<HTMLElement>(null);
   const reading = useReadAlongPage(owner, article);
   // While reading, the badge shrinks to its icon so the player fits on the header's one line.
   const readingHere = useReadAlong((s) => s.owner === owner);
   const externalUrl = ep.link || episodePlatformLinks(ep)[0]?.url;
+  const exportPdf = async () => {
+    const bodyHtml = cleanArticleHtmlForPrint(cleanHtml);
+    const meta = [ep.showTitle ?? "", ep.published ? date(ep.published) : "", ep.duration ? duration(ep.duration) : ""].filter(Boolean);
+    await savePdfDocument({
+      defaultName: `${ep.title} - ${t("精读")}`,
+      title: ep.title,
+      meta,
+      sourceUrl: externalUrl,
+      bodyHtml,
+    });
+  };
   if (html === undefined) return <SkeletonArticle />;
   if (!html) return <>{children}</>;
   return (
     <div className="deep-read">
       <div className={`deep-head ${readingHere ? "ra-on" : ""}`}>
-        <span className="deep-badge" title={t("AI 基于完整访谈改写的中文长文，不是逐字翻译")}><BookOpen size={13} /><span className="deep-badge-text">{t("乔木精读")}</span></span>
+        <ReadAlongControls owner={owner} sentences={marked.sentences} />
         <span className="spacer" />
         <ReadPrefsButton />
-        <ReadAlongControls owner={owner} sentences={marked.sentences} />
-        {externalUrl && <button className="icon-btn" title={t("在网页中打开")} onClick={() => openUrl(externalUrl)}><ExternalLink size={14} /></button>}
+        {!readingHere && markdown && <CopyMenu text={markdown} ep={ep} />}
+        <ArticleMoreMenu
+          onExportPdf={exportPdf}
+          onExportMd={markdown ? () => void saveMarkdownFile(`${ep.title} - ${t("精读")}`, markdown).catch((e) => useStore.getState().notify(String(e))) : undefined}
+          externalUrl={externalUrl}
+        />
+        <ReadAlongProgress owner={owner} sentences={marked.sentences} />
       </div>
       <article
         ref={article}

@@ -45,11 +45,13 @@ export function ReadAloudSettings({
   open = true,
   anchorRef,
   side = "bottom",
+  align = "right",
 }: {
   onClose?: () => void;
   open?: boolean;
   anchorRef?: RefObject<HTMLElement | null>;
   side?: "bottom" | "top";
+  align?: "left" | "right" | "center";
 }) {
   const { settings, saveSettings, openSettings } = useStore(
     useShallow((s) => ({ settings: s.settings, saveSettings: s.saveSettings, openSettings: s.openSettings })),
@@ -243,7 +245,7 @@ export function ReadAloudSettings({
         open={open}
         onClose={() => onClose?.()}
         anchorRef={anchorRef}
-        align="right"
+        align={align}
         side={side}
         className="read-aloud-pop"
         role="dialog"

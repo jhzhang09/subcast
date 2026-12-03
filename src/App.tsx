@@ -142,6 +142,11 @@ export default function App() {
         volumeDown: () => { useStore.getState().notify(t("音量 {n}%", { n: Math.round(stepVolume(-1) * 100) })); },
         fullscreen: () => toggleTheater(),
         subtitleMode: () => cycleMode(),
+        toggleStamps: () => {
+          const next = settings.readStamps === "hide" ? "show" : "hide";
+          void useStore.getState().saveSettings({ readStamps: next });
+          useStore.getState().notify(next === "hide" ? t("已隐藏文中时间戳") : t("已显示文中时间戳"));
+        },
         subBigger: () => stepSubScale(1),
         subSmaller: () => stepSubScale(-1),
         snip: () => { window.dispatchEvent(new CustomEvent("subcast-snip")); },
