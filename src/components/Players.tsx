@@ -186,9 +186,7 @@ interface AudioGraph {
   highpass: BiquadFilterNode;
   peaking: BiquadFilterNode;
   compressor: DynamicsCompressorNode;
-  analyser: AnalyserNode;
   gain: GainNode;
-  buf: Float32Array<ArrayBuffer>;
 }
 
 const isLoopbackOrLocal = (url?: string) =>
@@ -206,10 +204,9 @@ const isValidDuration = (d: number) => Number.isFinite(d) && d > 0;
 /** The audio element lives at the app root so playback continues while browsing. */
 export function AudioEngine() {
   const current = useStore((s) => s.current);
-  const { rate, trimSilence, voiceBoost, showSkips, proxy } = useStore(
+  const { rate, voiceBoost, showSkips, proxy } = useStore(
     useShallow((s) => ({
       rate: s.settings.playbackRate,
-      trimSilence: !!s.settings.trimSilence,
       voiceBoost: !!s.settings.voiceBoost,
       showSkips: s.settings.showSkips,
       proxy: s.settings.proxy,
@@ -217,7 +214,6 @@ export function AudioEngine() {
   );
   const ref = useRef<HTMLAudioElement>(null);
   const graphRef = useRef<AudioGraph | null>(null);
-  const silenceSince = useRef(0);
   const outroDone = useRef("");
   const retryTimer = useRef<number | undefined>(undefined);
   const pendingSeek = useRef<number | null>(null);
@@ -229,7 +225,7 @@ export function AudioEngine() {
   // The address is fixed per episode so a download finishing mid-episode does not cut in; it takes over at the next pause.
   const [chosen, setChosen] = useState<{ id: string; src?: string } | null>(null);
   const rawSrc = audio ? (chosen?.id === audio.id ? chosen.src : playable(audio)) : undefined;
-  const needsWebAudio = trimSilence || voiceBoost;
+  const needsWebAudio = voiceBoost;
   const needsProxy = !!rawSrc && !isLoopbackOrLocal(rawSrc) && (needsWebAudio || rawSrc.startsWith("http://") || hasProxyChangedSinceLaunch());
   const [corsProxy, setCorsProxy] = useState<{ orig: string; proxy: string } | null>(null);
   const src = rawSrc && needsProxy && corsProxy?.orig === rawSrc ? corsProxy.proxy : rawSrc;
@@ -319,8 +315,7 @@ export function AudioEngine() {
   }, [needsWebAudio, audio?.id]);
 
   // Close the AudioContext whenever <audio> unmounts or remounts. The element's key carries the episode id, so a
-  // new episode is a new element: a graph left from the last one would analyse silence (trim-silence then speeds
-  // the new episode up for good) and hold the volume (the new element is left at full volume).
+  // new episode is a new element: a graph left from the last one would hold the volume (the new element is left at full volume).
   useEffect(() => {
     return () => {
       if (graphRef.current) {
@@ -360,8 +355,6 @@ export function AudioEngine() {
       const compressor = ctx.createDynamicsCompressor();
       compressor.threshold.value = voiceBoost ? -22 : 0;
       compressor.ratio.value = voiceBoost ? 3.5 : 1;
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
       const gain = ctx.createGain();
       const v = useVolume.getState();
       gain.gain.value = v.muted ? 0 : gainOf(v);
@@ -370,17 +363,14 @@ export function AudioEngine() {
       source.connect(highpass);
       highpass.connect(peaking);
       peaking.connect(compressor);
-      compressor.connect(analyser);
-      analyser.connect(gain);
+      compressor.connect(gain);
       gain.connect(ctx.destination);
       graphRef.current = {
         ctx,
         highpass,
         peaking,
         compressor,
-        analyser,
         gain,
-        buf: new Float32Array(analyser.fftSize),
       };
     } catch {
       // Ignore if MediaElementSource cannot attach cleanly.
@@ -396,38 +386,6 @@ export function AudioEngine() {
     g.compressor.threshold.value = voiceBoost ? -22 : 0;
     g.compressor.ratio.value = voiceBoost ? 3.5 : 1;
   }, [voiceBoost, audio?.id]);
-
-  // Silence trimming loop: nudges speed to 1.45x on extended dead air without altering pitch jars.
-  useEffect(() => {
-    const el = ref.current;
-    if (!trimSilence || !audio || !el) return;
-    const id = window.setInterval(() => {
-      const g = graphRef.current;
-      if (!g || el.paused || el.readyState < 2) {
-        silenceSince.current = 0;
-        return;
-      }
-      g.analyser.getFloatTimeDomainData(g.buf);
-      let sum = 0;
-      for (let i = 0; i < g.buf.length; i++) sum += g.buf[i] * g.buf[i];
-      const rms = Math.sqrt(sum / g.buf.length);
-      if (rms < 0.012) {
-        if (!silenceSince.current) silenceSince.current = performance.now();
-        else if (performance.now() - silenceSince.current > 450) {
-          const boost = Math.min(3, rate * 1.45);
-          if (Math.abs(el.playbackRate - boost) > 0.05) el.playbackRate = boost;
-        }
-      } else {
-        silenceSince.current = 0;
-        if (Math.abs(el.playbackRate - rate) > 0.05) el.playbackRate = rate;
-      }
-    }, 90);
-    return () => {
-      window.clearInterval(id);
-      silenceSince.current = 0;
-      if (ref.current) ref.current.playbackRate = rate;
-    };
-  }, [trimSilence, audio?.id, rate, audioGen]);
 
   // Auto fallback through loopback proxy if direct audio load stalls > 20s.
   useEffect(() => {
