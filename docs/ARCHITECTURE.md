@@ -56,10 +56,23 @@
   - 硬规则（>1s 静音、<1s 组、≤15 词）写进提示词，并由程序机械复核。
   - `subtitlePolish.ts` 存盘为 `youtube-auto-polished`；九成以上窗口由模型完成才共享。`jobs.ts::autoTranslate` 在尚无译文时自动先成句。
   - `sentenceChunk` 是给流式转写的增量接口：末组滞后一块再定边界。
+- **ASR 纠错**（`src/lib/proofread.ts` 引擎 + `src/lib/proofreadJob.ts` 外壳，借鉴 Baocut 的 polish + rebind）：翻译前改正听错的人名、产品、术语与同音词。
+  - 范围：只纠机器转写（`whisper`、`cloud`、`youtube-auto`、`youtube-auto-polished`，含共享库的 `shared:` 副本）。外语节目在还有行没译时启动，与翻译并行，不挡首屏译文；不用翻译的节目（中文节目、只看原文）打开字幕时启动，因为字幕、问答、导读、精读都读这份文稿。
+  - 依据：ctx 的摘要、术语与说话人。ctx 术语带 `variants`（转写里的误写）；程序丢掉原文里没出现的误写，防止模型编造。成句也用这些误写。
+  - 协议：80 行一窗，`id|text` 送入，模型只回改过的行（多为 `NONE`），输出极少，翻译模型即可。
+  - 把关：去标点后字符相似度 ≥0.70（中日韩 ≥0.75），改动的词 ≤max(2, 30%)；只改标点或大小写不算。不合格的行保留原文。
+  - 时间：词级 LCS 对上的词保留原时间；新词在被替换旧词的时间窗内按字数插值。行数与每行起止不变。
+  - 落盘：有改动就存盘，改过的行清空译文后重启翻译，其余行的译文写回，所以只重译改过的行。
+    纠过的文本指纹存在 `pf:<episode>`（存盘删不掉），同一文本与提示词版本只纠一次；一半以上窗口失败则不记，下次再试。
 - **翻译**：沿用乔木剪藏的分批策略（≤6 段/3500 字，邻近上下文，JSON 输出 + 块格式兜底）。
+  - 整句送译（`src/lib/cueSplit.ts`，借鉴 Baocut 的「先整句译，再拆行」）：批内同一句的几条 cue（前一条无句末标点、间隔 ≤1s、同一说话人，最多 4 条）合成一行，以组首 id 为键、`‖` 标出 cue 边界。
+    模型整句意译后放回同样多的 `‖`；段数不对或有空段时，按原文各段字数比例生拆，切点就近落在标点后，不切开拉丁词。行首的「的、了、吗」与标点并回上一段。`items[]` 仍按 cue 存。
+  - 字数预算：组的时长 × 9 字/秒。估计的自然译文（英文词数 × 1.6）超出预算 15% 以上的组列入用户消息的 `MAX_CHARS`，要求精简措辞、不丢信息。
   - 术语分两层。单期 blob `ctx`（`jobs.ts::episodeContext`）存摘要、说话人、术语（可带一句词义 `meaning`）。节目级 blob `show-ctx`（键为节目 id，`src/lib/showGlossary.ts`）合并各期术语：用户术语优先，出现期数多者优先，上限 60 条。
   - 新一期生成 ctx 时，本期提到的节目术语作为 `knownTerms` 传给模型，模型只补新词；结果再合并回 `show-ctx`。
-  - `show-ctx` 也是 ASR 热词来源：`asr_context::hotwords` 依次取单期术语、单期说话人、节目术语、节目说话人，去重、去逗号，上限 60 个。Qwen3 用 `--hotwords`，豆包用 `corpus.context`。
+  - `show-ctx` 也是 ASR 热词来源：`asr_context::hotwords` 依次取单期术语、单期说话人、节目术语、节目说话人，再用内置 AI 词表补满；去重、去逗号，上限 60 个。Qwen3 用 `--hotwords`，豆包用 `corpus.context`。
+  - 内置 AI 词表（`crates/subcast-core/src/ai_lexicon.json`）：模型、公司、产品、行业术语和 AI 圈人名，带常见误写（`v`）。Rust 与前端读同一份文件。
+    热词只取标题、节目名、简介里点到的词（拉丁词须整词命中）；判定为 AI 节目时再加 `core` 核心词。纠错把整份词表放进 system 提示词（各期相同，可缓存）。新模型发布后更新这份 JSON。
   - 提示词版本 `ai.ts::PROMPT_VERSION` 写进 ctx 的 `basis`，改版即重做 ctx。
   - 前缀缓存：每期翻译 system 逐字节不变（DeepSeek/OpenAI 自动缓存）。Anthropic 下 system 足够长时带 `cache_control`。`llm.rs` 把每次回复的缓存读写 token 打到 stderr（`llm usage …`）。
   - 调度（`src/lib/translateQueue.ts`，方案 §4.8）：离播放头最近的批先译，已播过的距离按两倍计。播放头附近的大批拆出 12 行小批先跑。

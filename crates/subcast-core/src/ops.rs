@@ -2049,7 +2049,8 @@ fn build_asr_context(ctx: &CoreCtx, ep: &Episode, language: &str) -> asr::AsrCon
         let conn = ctx.db.lock();
         let episode_ctx = db::get_blob(&conn, &ep.id, "ctx").ok().flatten();
         let show_ctx = db::get_blob(&conn, &ep.show_id, "show-ctx").ok().flatten();
-        asr_context::hotwords(episode_ctx.as_deref(), show_ctx.as_deref())
+        let about = format!("{}\n{}\n{}", meta.title, meta.show, meta.description);
+        asr_context::hotwords(episode_ctx.as_deref(), show_ctx.as_deref(), &about)
     } else {
         vec![]
     };
