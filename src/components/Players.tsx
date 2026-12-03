@@ -1805,6 +1805,14 @@ export function Controls({ compact = false, video = false, chapters }: { compact
     setHover({ time: at, pct: (at / length) * 100 });
   };
 
+  // Pointer capture during a drag swallows the wrap's mouseleave, and WebKit does not send it after release.
+  // So when capture ends, hide the tip unless the pointer is still over the bar.
+  const endCapture = (e: React.PointerEvent) => {
+    const r = seekWrap.current?.getBoundingClientRect();
+    const inside = r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    if (!inside) setHover(null);
+  };
+
   const commitSeekDrag = () => {
     if (drag == null) return;
     seekBar(drag);
@@ -1882,6 +1890,7 @@ export function Controls({ compact = false, video = false, chapters }: { compact
           onChange={(e) => setDrag(Number(e.target.value))}
           onPointerUp={commitSeekDrag}
           onPointerCancel={() => setDrag(null)}
+          onLostPointerCapture={endCapture}
           onBlur={() => setDrag(null)}
           onKeyUp={commitSeekDrag}
           style={{ "--fill": `${length ? (shown / length) * 100 : 0}%` } as React.CSSProperties}

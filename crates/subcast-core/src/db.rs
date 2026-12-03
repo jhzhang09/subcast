@@ -332,7 +332,7 @@ pub fn delete_show(conn: &Connection, id: &str, keep_episode_id: Option<&str>) -
     Ok(())
 }
 
-const EPISODE_COLS: &str = "e.id,e.show_id,e.guid,e.title,e.published,e.duration,e.audio_url,e.video_id,e.link,e.cover,e.notes,e.transcript_url,e.transcript_type,e.progress,
+const EPISODE_COLS: &str = "e.id,e.show_id,e.guid,e.title,e.published,e.duration,e.audio_url,e.video_id,e.link,COALESCE(NULLIF(e.cover,''),s.cover),e.notes,e.transcript_url,e.transcript_type,e.progress,
     EXISTS(SELECT 1 FROM transcripts t WHERE t.episode_id=e.id),
     CASE WHEN e.show_id='single' OR s.kind='single'
         THEN (SELECT b.data FROM blobs b WHERE b.episode_id=e.id AND b.kind='single-author')
