@@ -938,7 +938,7 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
         />
       ) : (
       <div
-        className={`lines${marks && settings.learnCard ? " learning" : ""}${hasHours ? " has-hours" : ""}${justTranscribed ? " tx-just-done" : ""}`}
+        className={`lines${marks && settings.learnCard ? " learning" : ""}${hasHours ? " has-hours" : ""}${justTranscribed ? " tx-just-done" : ""}${aligning && canAlign ? " aligning" : ""}`}
         ref={list}
         onWheel={() => (userScrolled.current = Date.now())}
         onTouchStart={() => (userScrolled.current = Date.now())}

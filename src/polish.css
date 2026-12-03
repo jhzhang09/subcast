@@ -1289,30 +1289,6 @@ body:has(.modal-back) .toast {
   vertical-align: middle;
 }
 
-.ep-deep-pending {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  margin-left: 8px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--soft);
-  color: var(--text-2);
-  font-size: 11px;
-  line-height: 1.4;
-  vertical-align: middle;
-}
-
-.align-offset {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent-text);
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
 .shadow-wait-bar {
   height: 3px;
   border-radius: 999px;
@@ -1525,8 +1501,9 @@ body:has(.modal-back) .toast {
   font-weight: 500;
 }
 
-/* Dark mode surface clarity for floating selection & shadow bars */
+/* Dark mode surface clarity for floating selection, align & shadow bars */
 :root[data-theme="dark"] .sel-actions,
+:root[data-theme="dark"] .align-bar,
 :root[data-theme="dark"] .shadow-bar {
   background: color-mix(in srgb, var(--panel) 94%, #ffffff 6%);
   border-color: var(--line-strong);
