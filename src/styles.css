@@ -5259,3 +5259,17 @@ details.vclip-sec[open] > summary.vclip-sec-head .vclip-adv-end > .small { visib
   color: var(--accent-text);
   font-weight: 600;
 }
+
+/* Phone app QR card (MobileAppCard): Settings › About and the Sync header. */
+.mobile-app-card { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel); }
+.mobile-app-qr { width: 92px; height: 92px; flex: none; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+.mobile-app-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.mobile-app-title { display: flex; align-items: center; gap: 6px; margin: 0; font-weight: 600; color: var(--text); }
+.mobile-app-title svg { color: var(--accent); }
+.mobile-app-text .muted { margin: 0; }
+.mobile-app-link { align-self: flex-start; margin-top: 4px; }
+.sync-get-app { align-self: flex-start; margin-top: 6px; gap: 5px; }
+.sync-get-app svg:last-child { transition: transform .18s ease; }
+.sync-get-app svg.rot { transform: rotate(180deg); }
+.sync-head .mobile-app-card { margin-top: 8px; }
+.about > .mobile-app-card { margin-bottom: 12px; }

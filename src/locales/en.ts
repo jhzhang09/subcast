@@ -2851,6 +2851,11 @@ const dict: Record<string, string> = {
   "已用时 {time}": "Elapsed {time}",
   "正在落笔 · {n} 字 · {time}": "Writing · {n} chars · {time}",
   "正在继续撰写中，可边读边等，切走标签页也会在后台完成…": "Still writing—feel free to start reading or switch tabs; it finishes in the background…",
+  "手机版下载二维码": "QR code for the phone app",
+  "手机版": "Phone app",
+  "用手机相机扫码，iPhone 和 Android 都能装": "Scan with your phone’s camera. Works on iPhone and Android",
+  "手机上还没装声渡？": "No SubCast on your phone yet?",
+  "先扫这个码装好手机版，再回到「云同步」扫配对码": "Scan this to install the phone app first, then come back to Cloud Sync and scan the pairing code",
 };
 
 export default dict;
