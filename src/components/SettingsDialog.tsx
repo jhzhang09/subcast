@@ -30,6 +30,7 @@ import { ReadingSettings, Seg } from "./ReadingSettings";
 import { LearnSettings } from "./LearnSettings";
 import { TtsSettings } from "./TtsSettings";
 import { SyncSettings } from "./SyncSettings";
+import { MobileAppCard } from "./MobileAppCard";
 import { DOWNLOAD_PAGE, checkForUpdate, hasUpdate, installUpdate, useUpdate } from "../lib/updater";
 import { DefaultButton, KeyField, KeyRow, NO_AUTO } from "./KeyField";
 
@@ -787,6 +788,7 @@ function About() {
         <button className="btn sm" onClick={() => openUrl(REPO)}><Github size={13} /> {t("源代码")}</button>
       </div>
       <HomeShowCard />
+      <MobileAppCard />
       <div className="about-qr">
         <div className="qr-card"><img src={wechatQr} alt={t("公众号二维码")} /><div><p className="qr-title">{t("关注公众号")}</p><p className="muted small">{t("微信搜索「向阳乔木推荐看」")}</p></div></div>
         <div className="qr-card"><img src={rewardQr} alt={t("赞赏码")} /><div><p className="qr-title">{t("请我喝杯咖啡")}</p><p className="muted small">{t("微信扫码赞赏")}</p></div></div>
