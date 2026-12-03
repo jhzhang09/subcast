@@ -15,6 +15,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    version: "0.3.23",
+    date: "2026-12-02",
+    items: [
+      { kind: "new", text: tk("字幕翻译 v3：新增整句切分与纠错、内置 AI 词表、翻译记忆、强制对齐模型与边听边译/后台精修") },
+      { kind: "new", text: tk("支持与手机端双端同步 AI 模型配置与密钥，新增文章与章节社区共享，并在设置页提供手机版下载二维码") },
+      { kind: "improve", text: tk("大幅提升播放稳定性并重做字幕校准面板，支持点击字幕即时对齐与更清晰的时间微调") },
+      { kind: "fix", text: tk("修复精读/导读张冠李戴、单集缺失封面兜底、进度条松手悬停卡住、以及不支持分段读取音源的 Anki 例句原声导出") },
+    ],
+  },
+  {
     version: "0.3.21",
     date: "2026-12-01",
     items: [
