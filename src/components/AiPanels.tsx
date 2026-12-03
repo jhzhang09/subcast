@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Loader2, RefreshCw, Settings2, Square, SquarePen } from "lucide-react";
 import { api, errorText, rawErrorText, type ChatMessage, type Episode } from "../lib/api";
 import { clock } from "../lib/format";
-import { askEpisode, summaryPrompt, transcriptForModel, writeArticle } from "../lib/ai";
+import { askEpisode, summaryPrompt, transcriptForModel, withShowNotes, writeArticle } from "../lib/ai";
 import { resolveEpisodeAiContext, type EpisodeAiContext } from "../lib/episodeContext";
 import { recordFeatureUsed } from "../lib/launchTips";
 import { t, tk, useLang } from "../lib/i18n";
@@ -105,11 +105,22 @@ function useReady(ep: Episode, use: AiTask = "chat") {
     return () => { live = false; };
   }, [ep.id, ep.deep, ep.notes, transcript]);
 
+  // Show notes name the hosts and guests: the transcript has no speaker labels and often misspells names.
+  const useNotes = useStore((s) => s.settings.useShowNotes);
+  const [notes, setNotes] = useState("");
+  useEffect(() => {
+    let live = true;
+    setNotes("");
+    if (!useNotes) return;
+    void api.fullNotes(ep.id).catch(() => null).then((n) => { if (live) setNotes(n ?? ep.notes ?? ""); });
+    return () => { live = false; };
+  }, [ep.id, ep.notes, useNotes]);
+
   const hasContext = !!(transcript?.segments.length || (fallbackCtx?.contextBlock && fallbackCtx.contextBlock.length > 0));
   const isOfficial = !transcript?.segments.length && !!fallbackCtx?.isOfficial;
   const context = () =>
     transcript?.segments.length
-      ? transcriptForModel(transcript.segments, translation?.items)
+      ? withShowNotes(notes, transcriptForModel(transcript.segments, translation?.items))
       : (fallbackCtx?.contextBlock ?? "");
   // Errors that the settings window fixes carry `setup`, so the panel can offer a way there whatever the language.
   const setupError = (message: string) => Object.assign(new Error(message), { setup: true });

@@ -322,7 +322,7 @@ export async function makeEpisodeContext(
   provider: Provider,
   o: { title: string; show: string; notes: string; segments: Segment[]; knownTerms?: GlossaryTerm[]; signal?: AbortSignal },
 ): Promise<EpisodeContext | null> {
-  const notes = o.notes.replace(/<[^>]+>/g, " ").replace(/https?:\/\/\S+/g, " ").replace(/[ \t]+/g, " ").replace(/\n{2,}/g, "\n").trim().slice(0, 3000);
+  const notes = cleanNotes(o.notes);
   const opening = sampleEquidistant(o.segments, 0, 2500);
   const middle = o.segments.length > 60 ? sampleEquidistant(o.segments, 0.4, 1250) : "";
   const late = o.segments.length > 100 ? sampleEquidistant(o.segments, 0.75, 1250) : "";
@@ -363,6 +363,20 @@ export async function makeEpisodeContext(
   return ctx.summary || ctx.terms.length ? ctx : null;
 }
 
+/** Show notes as plain text for a prompt: no tags, no links, at most `max` characters. */
+export function cleanNotes(notes: string, max = 3000): string {
+  return notes.replace(/<[^>]+>/g, " ").replace(/https?:\/\/\S+/g, " ").replace(/[ \t]+/g, " ").replace(/\n{2,}/g, "\n").trim().slice(0, max);
+}
+
+// i18n-ignore-start (prompt material sent to the model)
+/** Puts the show notes before the transcript. Notes name the hosts and guests correctly, and an ASR transcript
+ *  has no speaker labels and often misspells names: without them the model guesses who said or did what. */
+export function withShowNotes(notes: string, transcript: string): string {
+  const clean = cleanNotes(notes);
+  return clean ? `【节目简介】（主持人、嘉宾等人名以这里的写法为准）\n${clean}\n\n【文字稿】\n${transcript}` : transcript;
+}
+// i18n-ignore-end
+
 /** The transcript as the model sees it: one line per block with its time. */
 export function transcriptForModel(segments: Segment[], translation?: (string | null)[], limitChars = 400_000): string {
   const lines = segments.map((s, i) => `[${clock(s.start)}] ${s.text}${translation?.[i] ? ` ｜ ${translation[i]}` : ""}`);
@@ -376,11 +390,20 @@ const ANSWER_LANG: Record<Lang, string> = { "zh-CN": "简体中文", "zh-TW": "�
 const answerLang = () => ANSWER_LANG[lang()];
 
 // i18n-ignore-start (prompts sent to the model)
+/** Facts and attribution, shared by Q&A, the guide and the article. They outrank every style rule: a transcript
+ *  without speaker labels and with misheard names invites the model to pin a remark or an act on the wrong person. */
+const FIDELITY_RULES = `事实与归属（优先于一切文风和格式要求）：
+- 只写材料里明确出现的内容。场景、动作、穿着、神态、情绪，以及「录制那天」这类现场细节，必须有原话依据，不得想象补写。
+- 文字稿通常没有标出说话人。只有原话自报姓名、被直接点名，或上下文毫无歧义时，才能把一句话、一个行为归给具体某人；否则写「一位主播」「嘉宾」，或干脆不署名。
+- 分清在场的人和被提到的人：话里提到的第三方（如「像某某老师一样」）不在场，他的事不能安到在场者身上。
+- 文字稿是机器识别，人名、产品名常被写成同音字（如「Cloud」其实是「Claude」）。以节目简介里的写法为准；简介里没有的名字，有把握才按读音还原，没把握就照抄原文，绝不套到在场者身上。
+- 引用原话要逐字（可删口头禅）；说话人不确定时，署名只写时间戳。`;
+
 const QA_SYSTEM = (title: string, show: string, contextBlock: string, instruction?: string, isOfficial?: boolean) => `你是 SubCast 的节目助手，帮助用户深入理解一期播客/视频。
 节目：${show}
 本期：${title}
 
-下面是本期${isOfficial ? "的官方逐字稿/原文资料" : "带时间戳的完整文字稿（可能是自动识别，个别词有误；「｜」后是中文译文）"}：
+下面是本期${isOfficial ? "的官方逐字稿/原文资料" : "的节目简介和带时间戳的完整文字稿（可能是自动识别，个别词有误；「｜」后是中文译文）"}：
 <transcript>
 ${contextBlock}
 </transcript>
@@ -388,6 +411,7 @@ ${contextBlock}
 回答规则：
 - 用${answerLang()}回答，先给结论，再给依据；适度使用小标题和列表。
 - 只根据材料回答；材料没有涉及的，明确说「节目里没有提到」，可以补充常识但要标明。
+${FIDELITY_RULES}
 - ${isOfficial ? "如有清晰出处或章节可简要标注。" : "引用原话或观点时附上时间戳，格式严格为 [mm:ss] 或 [h:mm:ss]，例如 [12:34]，方便点击跳转；如果是推荐整段精彩对话，可用区间格式 [12:34]-[13:20] 方便剪辑视频切片。"}
 - 涉及人名、公司、术语时，第一次出现给出中文并保留英文原文。${instruction?.trim() ? `
 
@@ -431,7 +455,7 @@ const ARTICLE_SYSTEM = (title: string, show: string, isOfficial?: boolean) => `�
 1. **杂志式开篇（禁止出现「开篇」「引言」「导语」「总结」等标签型小标题）**：
    - 第一行必须是 \`# 主标题\`（28 字以内，有新闻判断力与张力，不做标题党）。
    - 紧接一条单段 \`>\` 导语（Standfirst，45–80 字）：一句点透这期对话最核心的矛盾、反转或判断标准。
-   - 随后直接写 1–2 段场景化导入正文，用具体瞬间、人物动作或数字带入主题。
+   - 随后直接写 1–2 段导入正文，用材料里真实出现的具体瞬间、例子或数字带入主题，不虚构现场画面。
 
 2. **递进式章节**：
    - 用 4–6 个有观点、有画面感的 \`## 小标题\` 推进全篇（事实证据 → 底层机制与分歧 → 反常识洞察 → 现实影响），杜绝“接着他聊了……”式的流水账。
@@ -441,8 +465,12 @@ const ARTICLE_SYSTEM = (title: string, show: string, isOfficial?: boolean) => `�
    - **短段落呼吸感**：每段严格控制在 60–130 字（2–4 句），长短句交替；绝不写超过 160 字的密集文字墙。
    - **克制加粗**：每段最多 **1 处**关键短语加粗（≤12 字），严禁整句加粗。
    - **规范标点与间距**：全程全角中文标点，优先直角引号「」；中文与英文/数字之间加半角空格（如「2026 年」「1,200 个 AI」）；不用「值得注意的是」「不难看出」「随着……的发展」等空洞套话。
-   - **双语原话引文**：精选 2–4 处最有分量的原话用 \`>\` 引用块呈现，**必须附上精准传神的中文意译**（中文在前、英文原话在次行，末行用 \`> — 说话人 [mm:ss]\` 署名），严禁只放一段无翻译的英文。
-   - **时间锚点与结构化对比**：关键事实或原话后自然保留 \`[mm:ss]\` 时间戳；涉及多方观点、时间线或数据对比时，可适度使用 1 个简洁的 Markdown 表格或精炼要点列表。`;
+   - **双语原话引文**：精选 2–4 处最有分量的原话用 \`>\` 引用块呈现，**必须附上精准传神的中文意译**（中文在前、英文原话在次行，末行用 \`> — 说话人 [mm:ss]\` 署名；说话人不确定时只写 \`> — [mm:ss]\`），严禁只放一段无翻译的英文。
+   - **时间锚点与结构化对比**：关键事实或原话后自然保留 \`[mm:ss]\` 时间戳；涉及多方观点、时间线或数据对比时，可适度使用 1 个简洁的 Markdown 表格或精炼要点列表。
+
+4. ${FIDELITY_RULES}
+
+写完后自查：每个人名、动作和场景细节都能在文字稿里找到对应原话；找不到的删掉或改成不署名的写法。`;
 
 export async function writeArticle(opts: {
   provider: Provider;
@@ -776,7 +804,7 @@ export const summaryPrompt = (length?: number) => `请通读整份带时间戳�
 什么算「要点」：
 - 具体、有信息量：带数字、案例、人名、产品、亲身经历或明确的判断，换一期节目就说不出来的内容。
 - 不算要点：寒暄、自我介绍、广告和赞助口播、人人都知道的常识、主持人的过渡语。
-- 观点写清是谁说的（嘉宾名或「主持人」），不要写成「嘉宾认为 AI 很重要」这种空话。
+- 能确定是谁说的观点就写清（嘉宾名或「主持人」），不要写成「嘉宾认为 AI 很重要」这种空话；确定不了就不署名，不要猜。
 - 后半段和前半段同样重要。长节目的关键内容常在中后段，不要只总结开头。
 
 用 Markdown，严格按下面的结构输出，不要开场白，不要结尾客套：
@@ -791,11 +819,11 @@ export const summaryPrompt = (length?: number) => `请通读整份带时间戳�
 
 ## 核心观点
 （5–8 条，按信息量和重要性排序，尽量来自不同段落。每条格式：
-- **一句话观点**（说话人）：一两句讲清理由、证据或例子 [mm:ss]）
+- **一句话观点**（说话人，不确定时省略）：一两句讲清理由、证据或例子 [mm:ss]）
 
 ## 值得记住的原话
 （3–5 句，挑观点最鲜明或最有画面感的原句，逐字摘自文字稿，不要改写。每句一行，格式：
-> 原句（非中文时在后面给中文翻译）· 说话人 [mm:ss]）
+> 原句（非中文时在后面给中文翻译）· 说话人 [mm:ss]，说话人不确定时省略）
 
 ## 先听这几段
 （2–3 段信息密度最高的片段，适合没时间听完整期的人。每段一行，格式：
