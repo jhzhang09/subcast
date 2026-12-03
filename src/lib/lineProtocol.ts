@@ -1,10 +1,13 @@
 /**
  * [INPUT]: none (pure; node runs it without the app)
- * [OUTPUT]: exports parseLineProtocol, the parser of the `id|text` line protocol
+ * [OUTPUT]: exports parseLineProtocol (the `id|text` line parser) and stripLeadingSpeakerDash
  * [POS]: the wire format shared by the fast tier (ai.ts translateBatch, re-exported there) and the refine tier
  *        (refine.ts). It lives apart from ai.ts so pure modules and node tests can parse without the Tauri bridge.
  * [PROTOCOL]: Update this header on change, then check CLAUDE.md
  */
+
+/** Strips broadcast speaker-change dashes at line start ("- foo", "-foo"), preserving negative numbers ("-5"). */
+export const stripLeadingSpeakerDash = (text: string): string => text.replace(/^\s*[-–—]\s*(?!\d)/, "").trimStart();
 
 /** Incremental line parser for compact `id|translation` responses. When `completeOnly` is true, ignores a trailing unterminated line during streaming. */
 export function parseLineProtocol(answer: string, ids: number[], completeOnly = false): Map<number, string> {

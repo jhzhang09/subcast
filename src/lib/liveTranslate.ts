@@ -12,7 +12,7 @@
  */
 import { create } from "zustand";
 import { api, rawErrorText, type Episode, type Provider, type Segment, type Transcript } from "./api";
-import { batches, batchShape, translateBatch, type Batch, type EpisodeContext } from "./ai";
+import { batches, batchShape, stripLeadingSpeakerDash, translateBatch, type Batch, type EpisodeContext } from "./ai";
 import { isChinese } from "./format";
 import { targetZh } from "./i18n";
 import { concurrency, episodeContext, FATAL, llmReady, RATE_LIMIT, type TranslateEngine } from "./jobs";
@@ -287,14 +287,16 @@ class Session {
       let got: Map<number, string>;
       if (this.engine === "google") {
         const out = await api.translateTexts(b.ids.map((i) => segs[i].text), targetZh());
-        got = new Map(b.ids.map((id, j) => [id, out[j] ?? ""]));
+        got = new Map(b.ids.map((id, j) => [id, stripLeadingSpeakerDash(out[j] ?? "").trim()]));
       } else {
+        const s = useStore.getState().settings;
+        const useRefine = s.translateMode !== "google" && (s.refine ?? s.translateQuality === "best");
         got = await translateBatch(this.provider!, segs, b, {
           title: this.ep.title,
           show: this.ep.showTitle ?? "",
           ctx: this.ctx,
           signal,
-          polish: useStore.getState().settings.translateQuality === "best",
+          polish: s.translateQuality === "best" && !useRefine,
           onPartial: (partial) => {
             for (const [id, text] of partial) if (!isUntranslated(segs[id].text, text)) this.partial.set(keyOf(segs[id].text), text);
             this.publish();

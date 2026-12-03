@@ -1,9 +1,9 @@
 /**
  * [INPUT]: depends on the refine engine in ./refine (scenes, passes, scheduling predicates); llmChat/api from ./api;
- *          contextBlock/PROMPT_VERSION from ./ai; useJobs/llmReady/RATE_LIMIT/FATAL from ./jobs; the translation
- *          memory (fillFromMemory/putMany/flush); providerFor/useStore from ../store; targetZh from ./i18n.
+ *          contextBlock/PROMPT_VERSION from ./ai; useJobs/llmReady/onTranslationReset/RATE_LIMIT/FATAL from ./jobs;
+ *          the translation memory (clearRefinedMemory/fillFromMemory/putMany/flush); providerFor/useStore from ../store; targetZh from ./i18n.
  * [OUTPUT]: exports startRefineWatcher, refineEnabled, refineProviders, pauseRefine, resumeRefine, cancelRefine,
- *           useRefine (per-episode RefineStatus for the UI) and the RefineStatus type.
+ *           resetRefine, useRefine (per-episode RefineStatus for the UI) and the RefineStatus type.
  * [POS]: the app shell of the refine tier (plan §V.3, §8). It watches the playing episode and starts once the fast
  *        tier (jobs.ts translateEpisode) has caught up with the playhead or finished. Scenes go from the playhead
  *        forward, then wrap; two at a time. Results go to the translation memory (q "refined") at once and into
@@ -14,11 +14,11 @@ import { create } from "zustand";
 import { api, llmChat, rawErrorText, type Episode, type Provider, type Transcript } from "./api";
 import { contextBlock, PROMPT_VERSION, type EpisodeContext } from "./ai";
 import { targetZh } from "./i18n";
-import { FATAL, llmReady, RATE_LIMIT, useJobs } from "./jobs";
-import { fillFromMemory, flush as flushMemory, putMany } from "./translationMemory";
+import { FATAL, llmReady, onTranslationReset, RATE_LIMIT, useJobs } from "./jobs";
+import { clearRefinedMemory, fillFromMemory, flush as flushMemory, putMany } from "./translationMemory";
 import {
-  canSwap, caughtUp, consistencyPass, groupScenes, hasDraft, REFINE, refineScene, sceneOrder, sceneReady,
-  type RefineAsk, type RefineLine, type RefineOptions, type Scene,
+  canSwap, caughtUp, consistencyPass, defaultRefineConcurrency, groupScenes, hasDraft, refineScene, sceneOrder,
+  sceneReady, type RefineAsk, type RefineLine, type RefineOptions, type Scene,
 } from "./refine";
 import type { Settings } from "./settings";
 import { providerFor, useStore } from "../store";
@@ -27,6 +27,12 @@ import { providerFor, useStore } from "../store";
 
 /** Refine runs for model translation when switched on, or by default with the "精翻" quality. */
 export const refineEnabled = (s: Settings) => s.translateMode !== "google" && (s.refine ?? s.translateQuality === "best");
+
+/** Effective scene worker concurrency for background refine (explicit setting 1..8, else provider default). */
+export function resolveRefineConcurrency(s: Settings, p?: Provider | null): number {
+  if (s.refineConcurrency && s.refineConcurrency >= 1) return Math.min(8, Math.max(1, Math.round(s.refineConcurrency)));
+  return defaultRefineConcurrency(p);
+}
 
 /** The writer (refine model) and the reviewer (review model, else the writer), both on the translate provider. */
 export function refineProviders(s: Settings): { writer: Provider; reviewer: Provider } | null {
@@ -88,6 +94,20 @@ export function cancelRefine(id: string) {
   run.ctrl.abort();
   runs.delete(id);
   if (useRefine.getState()[id]?.phase !== "done") setStatus(id);
+}
+
+/** Resets refine state when an episode is retranslated: full resets cancel and clear refined memory; targeted retries unlock `ran`. */
+export async function resetRefine(epId: string, tr?: Transcript, full = true): Promise<void> {
+  if (full) {
+    cancelRefine(epId);
+    pending.delete(epId);
+    shareWhenSettled.delete(epId);
+    if (tr) ran.delete(tr);
+    setStatus(epId);
+    await clearRefinedMemory(epId);
+    return;
+  }
+  if (!runs.has(epId) && tr) ran.delete(tr);
 }
 
 // ---- swaps -------------------------------------------------------------------------------------------------
@@ -158,7 +178,7 @@ async function settled(epId: string) {
   const job = useJobs.getState().translations[epId];
   if (!job || job.engine !== "llm" || job.running) return;
   await api.setBlob(epId, "zh", JSON.stringify(job.items));
-  void api.shareTranslation(epId, "llm", model, targetZh()).catch(() => {});
+  void api.shareTranslation(epId, "llm", model, targetZh(), "refined", PROMPT_VERSION).catch(() => {});
 }
 
 // ---- the run -----------------------------------------------------------------------------------------------
@@ -181,10 +201,10 @@ async function runRefine(ep: Episode, tr: Transcript) {
     provider: role === "writer" ? pv.writer : pv.reviewer,
     system,
     messages: [{ role: "user", content: user }],
-    maxTokens: 16_000,
+    maxTokens: 8192,
     jsonMode: false,
-    // Tokens are not the limit here: the reviewer thinks hard, the writer as the model sees fit.
-    thinkingMode: role === "reviewer" ? "high" : "auto",
+    // Writers stay fast ("off"); the critic uses the user's refineThinking setting (default "off").
+    thinkingMode: role === "writer" ? "off" : (useStore.getState().settings.refineThinking ?? "off"),
     signal: sig,
   });
   const ctx = await readCtx(ep.id);
@@ -270,7 +290,8 @@ async function runRefine(ep: Episode, tr: Transcript) {
       report();
     }
   };
-  await Promise.all(Array.from({ length: REFINE.concurrency }, worker));
+  const workers = resolveRefineConcurrency(useStore.getState().settings, pv.writer);
+  await Promise.all(Array.from({ length: workers }, worker));
   if (signal.aborted || runs.get(ep.id) !== run) return;
 
   // Episode-wide consistency once every scene is refined (skipped when nothing new was refined this run).
@@ -304,6 +325,7 @@ export function startRefineWatcher() {
   if (watching) return;
   watching = true;
   const later = () => { if (!checkTimer) checkTimer = window.setTimeout(() => { checkTimer = 0; void check(); }, 1000); };
+  onTranslationReset((epId, tr, full) => resetRefine(epId, tr, full));
   useJobs.subscribe(later);
   useStore.subscribe((s, prev) => { if (s.current?.id !== prev.current?.id || s.settings !== prev.settings) later(); });
   later();

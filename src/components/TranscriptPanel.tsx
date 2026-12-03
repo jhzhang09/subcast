@@ -3,7 +3,7 @@ import { SkeletonLines } from "./Skeleton";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeftRight, AudioLines, BookA, Bookmark, BookmarkCheck, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Crosshair, Image as ImageIcon, MessageSquareText, Play, RotateCcw, Scissors, SlidersHorizontal, Sparkles, Square, Volume2, Wand2, Download, Ellipsis, Languages, ListChecks, Loader2, Mic, RefreshCw, Search, X } from "lucide-react";
+import { ArrowLeftRight, AudioLines, BookA, Bookmark, BookmarkCheck, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Crosshair, Image as ImageIcon, MessageSquareText, Pause, Play, RotateCcw, Scissors, SlidersHorizontal, Sparkles, Square, Volume2, Wand2, Download, Ellipsis, Languages, ListChecks, Loader2, Mic, RefreshCw, Search, X } from "lucide-react";
 import { AlignBar, anchorHere } from "./AlignBar";
 import { Modal } from "./Chrome";
 import { ReadAloudSettings } from "./ReadAloud";
@@ -34,6 +34,7 @@ import { loadHighlights, previewEpisodeRange, useHighlights, type HighlightClip 
 import { HighlightsPanel, useClipWarm } from "./HighlightViews";
 import { addNote, removeNote, restoreNote, useNotes } from "../lib/notes";
 import { Tooltip } from "./Tooltip";
+import { Popover } from "./Popover";
 import { pauseRefine, resumeRefine, useRefine } from "../lib/refineJob";
 import { openVideoClipDialog } from "./VideoClipDialog";
 import { recordFeatureUsed } from "../lib/launchTips";
@@ -135,7 +136,7 @@ const Row = memo(function Row({ seg, voice, i, k, zh, machine, active, playingAc
   const line = (
     <div
       ref={registerRow && !hl ? setRef : undefined}
-      className={`line ${active ? "active" : ""} ${firstGlow ? "tx-first-glow" : ""} ${current ? "hit" : ""} ${reading ? "zh-reading" : ""} ${noted ? "noted" : ""} ${hlClass ?? ""}`}
+      className={`line ${active ? "active" : ""} ${playingActive ? "playing" : ""} ${firstGlow ? "tx-first-glow" : ""} ${current ? "hit" : ""} ${reading ? "zh-reading" : ""} ${noted ? "noted" : ""} ${hlClass ?? ""}`}
       data-i={i}
       data-active={active || undefined}
       data-reading={reading || undefined}
@@ -152,7 +153,6 @@ const Row = memo(function Row({ seg, voice, i, k, zh, machine, active, playingAc
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => { e.stopPropagation(); onSeek(seg.start, i); }}
         >
-          {playingActive && <span className="live-dot" aria-hidden />}
           {clock(seg.start)}
         </span>
       </Tooltip>
@@ -276,13 +276,29 @@ export function useModelDownload(onDone: () => void) {
 function RefineBadge({ id }: { id: string }) {
   const st = useRefine((s) => s[id]);
   if (!st) return null;
-  const label = st.phase === "done" ? t("精修") : t("精修 {done}/{total}", { done: st.done, total: st.total });
-  const tip = st.phase === "done" ? t("这一集的译文已在后台精修") : st.phase === "paused" ? t("精修已暂停，点一下继续") : t("正在后台逐段精修译文，点一下暂停");
+  const pct = st.total > 0 ? Math.min(100, Math.round((st.done / st.total) * 100)) : 0;
+  const tip = st.phase === "done"
+    ? t("全片精修完成（{done}/{total} 段，100%）", { done: st.done, total: st.total })
+    : st.phase === "paused"
+      ? t("精修已暂停（{done}/{total} 段，{pct}%），点一下继续", { done: st.done, total: st.total, pct })
+      : t("正在后台逐段精修（{done}/{total} 段，{pct}%），点一下暂停", { done: st.done, total: st.total, pct });
   const toggle = st.phase === "running" ? () => pauseRefine(id) : st.phase === "paused" ? () => resumeRefine(id) : undefined;
   return (
     <Tooltip label={tip}>
       <button type="button" className={`refine-tag ${st.phase}`} aria-label={tip} disabled={!toggle} onClick={toggle}>
-        <span className="dot" />{label}
+        {st.phase === "done" ? (
+          <Check size={12} strokeWidth={2.5} />
+        ) : st.phase === "paused" ? (
+          <>
+            <Pause size={10} fill="currentColor" />
+            <span>{pct}%</span>
+          </>
+        ) : (
+          <>
+            <span className="dot" />
+            <span>{pct}%</span>
+          </>
+        )}
       </button>
     </Tooltip>
   );
@@ -430,12 +446,6 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
   const readFrom = useCallback((i: number) => void startZhRead(ep.id, zhItems ?? [], i, (m) => { useStore.getState().notify(tr(m)); if (isKeyError(m)) setReadSetup(true); }), [ep.id, zhItems]);
   const readAt = useCallback((_start: number, i: number) => readFrom(i), [readFrom]);
   const readBox = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!readSetup) return;
-    const h = (e: PointerEvent) => { if (!readBox.current?.contains(e.target as Node)) setReadSetup(false); };
-    document.addEventListener("pointerdown", h);
-    return () => document.removeEventListener("pointerdown", h);
-  }, [readSetup]);
   // Leaving the episode stops reading it.
   useEffect(() => () => { if (useZhRead.getState().epId === ep.id) stopZhRead(); }, [ep.id]);
   // Highlight headings: stable callbacks, so the memoised rows don't re-render every tick.
@@ -795,8 +805,10 @@ export function TranscriptPanel({ ep }: { ep: Episode }) {
           ? <button className="icon-btn on" title={t("停止朗读")} aria-label={t("停止朗读")} onClick={stopZhRead}><Square size={13} fill="currentColor" /></button>
           : <button className="icon-btn" title={t("朗读中文")} aria-label={t("朗读中文")} onClick={() => readFrom(Math.max(0, active))}><Volume2 size={16} /></button>}
         <RatePicker />
-        <button className="icon-btn sm" aria-label={t("朗读设置")} title={t("朗读设置")} aria-expanded={readSetup} onClick={() => setReadSetup(!readSetup)}><ChevronDown size={13} /></button>
-        {readSetup && <ReadAloudSettings onClose={() => setReadSetup(false)} />}
+        <Tooltip label={t("朗读设置")} disabled={readSetup}>
+          <button className="icon-btn sm" aria-label={t("朗读设置")} aria-expanded={readSetup} onClick={() => setReadSetup(!readSetup)}><ChevronDown size={13} /></button>
+        </Tooltip>
+        <ReadAloudSettings open={readSetup} anchorRef={readBox} onClose={() => setReadSetup(false)} />
       </div>
     )}
     {transcript.source.startsWith("youtube") && <TrackPicker ep={ep} language={transcript.language} auto={transcript.source === "youtube-auto"} />}
@@ -1024,19 +1036,23 @@ function PanelMenu({ ep, source, segments, zh, onRetranslate, canGlossary, badCo
   const [gloss, setGloss] = useState(false);
   const [words, setWords] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!menu) return;
-    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setMenu(false); };
-    document.addEventListener("pointerdown", h);
-    return () => document.removeEventListener("pointerdown", h);
-  }, [menu]);
   const isAutoYt = source === "youtube-auto";
   return (
     <div className="panel-menu" ref={box}>
-      <button className="icon-btn" title={t("更多")} aria-label={t("更多")} aria-expanded={menu} onClick={() => setMenu(!menu)}><Ellipsis size={15} /></button>
-      {menu && (
-        <div className="panel-menu-pop" role="menu">
-          {learn && <>
+      <Tooltip label={t("更多")} disabled={menu}>
+        <button className="icon-btn" aria-label={t("更多")} aria-expanded={menu} onClick={() => setMenu(!menu)}><Ellipsis size={15} /></button>
+      </Tooltip>
+      <Popover
+        open={menu}
+        onClose={() => setMenu(false)}
+        anchorRef={box}
+        align="right"
+        side="bottom"
+        gap={4}
+        className="panel-menu-pop"
+        role="menu"
+      >
+        {learn && <>
             <button role="menuitem" onClick={() => { setMenu(false); setWords(true); }}><ListChecks size={14} /> {t("本期生词…")}</button>
             <button role="menuitemcheckbox" aria-checked={learn.shadow} disabled={!learn.canShadow} title={learn.canShadow ? undefined : t("先播放这一集")} onClick={() => { setMenu(false); learn.setShadow(!learn.shadow); }}><Mic size={14} /> {learn.shadow ? t("退出跟读模式") : t("跟读模式")}</button>
           </>}
@@ -1068,8 +1084,7 @@ function PanelMenu({ ep, source, segments, zh, onRetranslate, canGlossary, badCo
           {onAlign && <button role="menuitem" onClick={() => { setMenu(false); onAlign(); }}><AudioLines size={14} /> {t("字幕和声音对不上…")}</button>}
           {(learn || onRetranslate || onRetryMissing || onAlign || onPolish || onRetranscribe) && <div className="menu-sep" role="separator" />}
           <button role="menuitem" onClick={() => { setMenu(false); setExporting(true); }}><Download size={14} /> {t("导出字幕…")}</button>
-        </div>
-      )}
+      </Popover>
       {exporting && <SubtitleExport ep={ep} segments={segments} zh={zh} onClose={() => setExporting(false)} />}
       {gloss && canGlossary && onRetranslate && <Glossary ep={ep} onRetranslate={onRetranslate} onClose={() => setGloss(false)} />}
       {words && learn && <EpisodeWords ep={ep} segments={learn.segments} zh={learn.zh} onClose={() => setWords(false)} />}
@@ -1249,13 +1264,6 @@ function TrackPicker({ ep, language, auto }: { ep: Episode; language: string; au
   const box = useRef<HTMLDivElement>(null);
   useLang((s) => s.lang);
   useEffect(() => {
-    if (!open) return;
-    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("pointerdown", h); document.addEventListener("keydown", k);
-    return () => { document.removeEventListener("pointerdown", h); document.removeEventListener("keydown", k); };
-  }, [open]);
-  useEffect(() => {
     if (tracks) return;
     void api.youtubeTracks(ep.id).then((list) => { trackCache.set(ep.id, list); setTracks(list); }).catch(() => {});
   }, [ep.id]);
@@ -1274,19 +1282,28 @@ function TrackPicker({ ep, language, auto }: { ep: Episode; language: string; au
   };
   return (
     <div className="panel-menu" ref={box}>
-      <button className="track-pick" title={t("字幕语言")} aria-label={t("字幕语言")} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>
-        {busy ? <Loader2 size={13} className="spin" /> : <Languages size={14} />}
-        <span>{label({ language, auto })}</span>
-        <ChevronDown size={12} className={open ? "flip" : ""} />
-      </button>
-      {open && (
-        <div className="panel-menu-pop" role="menu">
-          {tracks.map((x) => {
-            const on = x.language === language && x.auto === auto;
-            return <button key={`${x.auto}:${x.language}`} role="menuitemradio" aria-checked={on} className={on ? "on" : ""} onClick={() => void pick(x)}><Check size={14} className="pick-check" />{label(x)}</button>;
-          })}
-        </div>
-      )}
+      <Tooltip label={t("字幕语言")} disabled={open}>
+        <button className="track-pick" aria-label={t("字幕语言")} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>
+          {busy ? <Loader2 size={13} className="spin" /> : <Languages size={14} />}
+          <span>{label({ language, auto })}</span>
+          <ChevronDown size={12} className={open ? "flip" : ""} />
+        </button>
+      </Tooltip>
+      <Popover
+        open={open}
+        onClose={() => setOpen(false)}
+        anchorRef={box}
+        align="right"
+        side="bottom"
+        gap={4}
+        className="panel-menu-pop"
+        role="menu"
+      >
+        {tracks.map((x) => {
+          const on = x.language === language && x.auto === auto;
+          return <button key={`${x.auto}:${x.language}`} role="menuitemradio" aria-checked={on} className={on ? "on" : ""} onClick={() => void pick(x)}><Check size={14} className="pick-check" />{label(x)}</button>;
+        })}
+      </Popover>
     </div>
   );
 }

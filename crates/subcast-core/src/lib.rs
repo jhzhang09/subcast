@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod ai;
+pub mod ai_sync;
 pub mod align;
 pub mod anki;
 pub mod asr;

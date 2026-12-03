@@ -2041,10 +2041,10 @@ fn collect_whisper_words(state: &whisper_rs::WhisperState, seg_idx: std::ffi::c_
             for (ci, ch) in chars.iter().enumerate() {
                 let cs = s + span * (ci as f64 / chars.len() as f64);
                 let ce = s + span * ((ci + 1) as f64 / chars.len() as f64);
-                words.push(WordTiming { s: cs, e: ce.max(cs + 0.02), w: ch.to_string() });
+                words.push(WordTiming::new(cs, ce.max(cs + 0.02), ch.to_string()));
             }
         } else if has_leading_space || words.is_empty() {
-            words.push(WordTiming { s, e, w: clean.to_string() });
+            words.push(WordTiming::new(s, e, clean.to_string()));
         } else if let Some(last) = words.last_mut() {
             last.w.push_str(clean);
             last.e = last.e.max(e);

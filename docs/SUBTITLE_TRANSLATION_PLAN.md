@@ -493,3 +493,76 @@ SubCast 取后者，因为显示与精读都按 cue 进行；完整语义由 §3
   合并：少一次往返，首屏更快，模型选边界时已考虑译文好不好切。
   分开：成句结果与目标语言无关，可共享给所有语言和不翻译的用户，也能独立校验。
   本方案选**分开**，因为 SubCast 的成句结果写回 transcript 并共享。可在评测里加一组「合并」对照，用数据决定。
+
+---
+
+## 9. 后续改造需求清单（2026-12-02 记录）
+
+### 9.1 AI 设置页与精翻/精修交互优化
+
+#### 现状问题
+
+1. **入口隐藏且归类不当**：「翻译方式」「后台精修」「思考模式」目前全部藏在默认折叠的「问答和翻译分别用不同模型」面板下，使用单一默认模型的用户几乎找不到，也和“分流不同模型”的标题语义不符。
+2. **概念重叠且可能重复消耗 token**：「翻译方式（快速 / 精翻）」与「后台精修（不精修 / 边听边精修）」在用户心智上高度重叠，难以分辨区别；且当前代码逻辑下 `translateQuality === "best"` 会同时触发旧版二遍 `polish` 并默认开启 `refine`，容易造成重复润色与额外 token 消耗。
+3. **排版层级扁平**：模型分流（问答/导读/字幕翻译）、字幕翻译质量（翻译方式/后台精修/精修与评审）以及推理偏好（思考模式）全部平铺在同一张灰色卡片内，缺少视觉分组与层级边界。
+4. **控件标签缺失与图文错位**：「精修与评审」右侧并排的两个下拉框缺少独立标签（选中具体模型后无法一眼区分哪个是精修模型、哪个是评审模型）；同时「后台精修」的说明文字被「精修与评审」整行隔开，阅读动线断裂。
+
+#### 优化方向
+
+1. **默认展开并合理分组**：将「字幕翻译质量（快翻 / 精修）」与「思考模式」从「问答和翻译分别用不同模型」折叠区中拆出，在「设置 → AI」页面**默认展开可见**，并按功能分为清晰区块（模型选择 / 字幕翻译质量 / 推理偏好 / 多模型分流）。
+2. **收敛心智模型**：将「翻译方式（精翻）」与「后台精修」收敛为单一、直观的翻译档位选择，理顺并消解与旧版二遍 `polish` 的重叠逻辑，避免重复计费。
+3. **补齐标签与贴近说明**：为并排下拉框补齐明确标签（如 `服务商` / `模型`、`精修模型` / `评审模型`），让说明文字紧贴对应开关，明确传达画质/译文提升预期与 token 成本差异。
+4. **播放页轻入口**：考虑在播放页字幕区提供当前翻译档位状态或一键开启精修的轻入口，减少去深层设置页反复切换的成本。
+
+#### 涉及文件
+
+- `src/components/ModelSettings.tsx`
+- `src/lib/settings.ts`
+- `src/lib/refineJob.ts`
+- `src/lib/jobs.ts`
+- `src/styles.css`
+- `src/locales/{en,ja,zh-TW}.ts`
+
+---
+
+### 9.2 字幕行首连字符清理与精修进度文案
+
+- 剥离英文原字幕（如 YouTube 人工字幕）及中文译文行首的说话人连字符 `^[-–—]\s*`（不影响句中破折号与负数），消除约 16%–18% 中文字幕残留 `- ` 或 `-所以` 黏连的问题。
+- 将字幕栏精修进度文案从 `精修 {done}/{total}` 明确为 `精修 {done}/{total} 段`（避免用户误以为是“61 句”）。
+- **涉及文件**：`src/lib/ai.ts`、`src/lib/refine.ts`、`src/components/TranscriptPanel.tsx`、`src/locales/{en,ja,zh-TW}.ts`。
+
+---
+
+### 9.3 精修提速：并发数可配置与思考模式/审校轮次优化
+
+- 取消 `REFINE.concurrency = 2` 硬编码：按服务商自适应默认并发（如 DeepSeek / OpenAI / OpenRouter 默认 4–6，本地模型 1–2），并在设置中提供精修并发线程数（1–8）可调，遇到 429 自动退避降速。
+- 思考模式分层：Writer（`REWRITE` / `REVISE` / `TRIM`）默认 `thinkingMode: "off"`；Reviewer（`CRITIC` / `VERIFY`）默认关闭或提供可选开关，不再强制 `"high"`。
+- 审校轮次优化：默认 1 轮审校，仅在第 1 轮检出 `accuracy` 严重错误时才触发第 2 轮复审；并核查 `llm.rs` 中 `budget = 65_536` 在 DeepSeek 等接口上是否触发多余 400 降档重试。
+- **涉及文件**：`src/lib/refine.ts`、`src/lib/refineJob.ts`、`src/lib/settings.ts`、`src/components/ModelSettings.tsx`、`crates/subcast-core/src/llm.rs`。
+
+---
+
+### 9.4 共享字幕服务端多档位（fast / refined）与分语种改造
+
+- 数据库 `SCHEMA_VERSION 4 → 5`：`version_translations` 增加 `tier`（`'google' | 'fast' | 'refined'`）、`prompt_version`、`reports`，主键改为 `(version_id, lang, tier)`；存量数据自动按 `engine` 迁移为 `'google'` 或 `'fast'`。
+- 评分与升级规则：优先级 `refined (1.15) > fast (1.0) > google (0.75)`；同语种同时保留 `fast` 与 `refined`（支持举报回退），`fast` 绝不覆盖/降级 `refined`，同档位按 `prompt_version → ratio → updated_at` 升级。
+- 下发策略：`GET /v1/transcripts?lang=...` 按语种精确匹配并优先返回 `refined`，响应携带 `tier` 与 `promptVersion`（向后兼容旧客户端）。
+- 客户端联动：`share_translation` 透传 `tier` 与 `promptVersion`，`ops.rs` 放行 `polished` 来源上传；拉取共享译文若已是最新 `refined` 则直接入记忆并跳过重复精修。
+- **涉及文件**：`server/src/store.js`、`server/src/score.js`、`server/src/validate.js`、`server/src/app.js`、`crates/subcast-core/src/ops.rs`、`src-tauri/src/lib.rs`、`src/lib/refineJob.ts`。
+
+---
+
+### 9.5 词级时间戳与强制对齐参考（EdgeSpeak / VTT 调研笔记）
+
+- 修复 `crates/subcast-core/src/transcript.rs` 中 `parse_vtt_inline_words` 首词时间用 `t0 - 0.25` 估算的小瑕疵，改为直接传入 `cue_start`；核查 VTT 回退路径对 YouTube 滚动重复行的去重。
+- 限制 `Qwen3-ForcedAligner` 单次分段长度（控制在 30–120 秒内，避开接近 5 分钟上限时的精度劣化）。
+- 借鉴 EdgeSpeak 输出设计：在 `wordalign.rs` 保留词级 `score` 置信度与原文字符/字节偏移映射，确保切句 100% 不丢标点与大小写；后续可支持把音频 + 人工长字幕送进对齐补词级时间。
+- 远期可选：若用户本机已安装 `edgespeak-cli`，可作为高级可选本地对齐引擎（不替代默认的免费开源 `Qwen3-ForcedAligner`）。
+
+---
+
+### 9.6 AI 精读长文共享（articles）
+
+- 现状：AI 导读（`summary` / `/api/v1/guides`）已经按 `(episode_id, lang)` 共享，而 AI 精读长文（`article`）目前仅存在本地 blob，其他听众打开同一集仍需重新消耗模型生成。
+- 改造：服务端新增 `articles` 表及 `GET/POST /api/v1/articles` 接口（按 `(episode_id, lang)` 存储与下发，遵循简繁体识别规则）；客户端新增 `shared_article` / `share_article` 命令与 `ArticlePanel` 自动拉取/匿名回传，遵守 `shareTranscripts` 设置。
+- **涉及文件**：`server/src/store.js`、`server/src/validate.js`、`server/src/app.js`、`crates/subcast-core/src/shared.rs`、`crates/subcast-core/src/ops.rs`、`src-tauri/src/lib.rs`、`src/lib/api.ts`、`src/components/AiPanels.tsx`。

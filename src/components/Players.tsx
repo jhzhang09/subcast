@@ -11,10 +11,11 @@ import { useClipMark } from "../lib/clipMark";
 import { useYouTubeSignIn } from "./YouTubeAccount";
 import { BrowserAccess } from "./BrowserAccess";
 import { SleepTimerPopover } from "./SleepTimerPopover";
+import { Popover } from "./Popover";
 import { Tooltip } from "./Tooltip";
 import { clock } from "../lib/format";
 import { hasProxyChangedSinceLaunch, isYouTubeEmbedUnreachable, loadYouTube, markYouTubeEmbedUnreachable } from "../lib/youtube";
-import { offerPlayer, saveLocalCheckpoint, useStore, withdrawPlayer } from "../store";
+import { offerPlayer, saveLocalCheckpoint, useStore, withdrawPlayer, type PlayerHandle } from "../store";
 import { useClipTools } from "../lib/clipTools";
 import { subtitleModeFor, subtitleModePatch } from "../lib/settings";
 import { IS_MAC, t, tr } from "../lib/i18n";
@@ -142,9 +143,11 @@ const watchedSecs = new Map<string, { secs: number; at: number }>();
 
 /** `raw` is the audio element's clock; the store keeps subtitle time (src/lib/timemap.ts). Returns where the stretch
  *  only this audio has ends, while inside one. */
-function track(ep: Episode, raw: number, length?: number): number | undefined {
+function track(ep: Episode, raw: number, length?: number, owner?: PlayerHandle | null): number | undefined {
+  if (!Number.isFinite(raw) || raw < 0) return;
   const s = useStore.getState();
   if (s.current?.id !== ep.id) return;
+  if (owner !== undefined && s.player !== owner) return;
   noteListening(ep, s.playing);
   const nowPerf = performance.now();
   const prevWatch = watchedSecs.get(ep.id) ?? { secs: 0, at: 0 };
@@ -216,6 +219,7 @@ export function AudioEngine() {
     })),
   );
   const ref = useRef<HTMLAudioElement>(null);
+  const handleRef = useRef<PlayerHandle | null>(null);
   const graphRef = useRef<AudioGraph | null>(null);
   const silenceSince = useRef(0);
   const outroDone = useRef("");
@@ -579,10 +583,15 @@ export function AudioEngine() {
       setRate: (r: number) => { el.playbackRate = r; },
       episodeId: audio.id,
     };
+    handleRef.current = handle;
     offerPlayer(handle);
     applyVolumeToGraph();
     const offVolume = useVolume.subscribe(applyVolumeToGraph);
-    return () => { offVolume(); withdrawPlayer(handle); };
+    return () => {
+      if (handleRef.current === handle) handleRef.current = null;
+      offVolume();
+      withdrawPlayer(handle);
+    };
   }, [audio?.id, !!src, audioGen]);
 
   useEffect(() => { if (ref.current) ref.current.playbackRate = rate; }, [rate, audio?.id, audioGen]);
@@ -611,7 +620,7 @@ export function AudioEngine() {
         if (intro > 0 && start < intro && (!dur || dur > intro + 15)) start = intro;
         carry.current = null;
         if (start > 2 && (!dur || start < dur - 2)) el.currentTime = start;
-        track(audio, el.currentTime, dur);
+        track(audio, el.currentTime, dur, handleRef.current);
         if (resume.current) { resume.current = false; safePlay(el); }
       }}
       onCanPlay={(e) => {
@@ -635,10 +644,11 @@ export function AudioEngine() {
           if (!consumeEndOfEpisodeSleepTimer()) void playNext();
           return;
         }
-        const gapEnd = track(audio, el.currentTime, dur);
+        const gapEnd = track(audio, el.currentTime, dur, handleRef.current);
         if (gapEnd && useStore.getState().settings.skipAds && !el.paused) el.currentTime = gapEnd;
       }}
       onPlay={() => {
+        if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
         // Cross-origin audio without CORS plays silent through Web Audio: attach only on the loopback/local address.
         if (allowCors) {
           ensureGraph();
@@ -651,9 +661,13 @@ export function AudioEngine() {
         useStore.getState().set({ playing: true });
         if (ref.current && ref.current.readyState < 3) waiting(true);
       }}
-      onWaiting={() => waiting(true)}
-      onPlaying={() => { waiting(false); stallAttempts.current = 0; plog.sound("audio", audio.id); }}
+      onWaiting={() => { if (handleRef.current && useStore.getState().player === handleRef.current) waiting(true); }}
+      onPlaying={() => {
+        if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
+        waiting(false); stallAttempts.current = 0; plog.sound("audio", audio.id);
+      }}
       onPause={(e) => {
+        if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
         waiting(false);
         useStore.getState().set({ playing: false });
         // Progress is kept in subtitle time, like everything outside the player.
@@ -665,6 +679,7 @@ export function AudioEngine() {
         if (saved && src !== playable(audio) && !tries.current.routed) setSrc(playable(audio));
       }}
       onEnded={(e) => {
+        if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
         const dur = isValidDuration(e.currentTarget.duration) ? e.currentTarget.duration : e.currentTarget.currentTime;
         markEnded(audio, toContent(mapOf(audio.id), dur).at);
         if (!consumeEndOfEpisodeSleepTimer()) void playNext();
@@ -1238,7 +1253,8 @@ function EmbedVideo({ ep, onFullscreen, onBlocked, onError, onQuality }: { ep: E
   const [state, setState] = useState(-1);
 
   useEffect(() => {
-    let player: any, timer: number | undefined, disposed = false, handle: any, offVolume: (() => void) | undefined;
+    let player: any, timer: number | undefined, disposed = false, readyOnce = false, handle: any, offVolume: (() => void) | undefined;
+    let mount: HTMLDivElement | null = null;
     /** Set while a play request waits for the player to start; it gives up and falls back if it never does. */
     let startCheck: number | undefined;
     /** Play pressed and still nothing after a few seconds: resolve the direct stream now, so a fallback finds it
@@ -1278,7 +1294,7 @@ function EmbedVideo({ ep, onFullscreen, onBlocked, onError, onQuality }: { ep: E
     plog.route("video", ep.id, "embed");
     loadYouTube().then((YT) => {
       if (disposed || !host.current) return;
-      const mount = document.createElement("div");
+      mount = document.createElement("div");
       host.current.appendChild(mount);
       let appliedQuality = false;
       const pushQuality = (forceApply = false) => {
@@ -1346,7 +1362,8 @@ function EmbedVideo({ ep, onFullscreen, onBlocked, onError, onQuality }: { ep: E
         events: {
           onReady: () => {
             window.clearTimeout(readyTimeout);
-            if (disposed) return;
+            if (disposed || readyOnce) return;
+            readyOnce = true;
             playerRef.current = player;
             hideYouTubeCaptions(player);
             player.setPlaybackRate?.(Math.min(2, useStore.getState().settings.playbackRate));
@@ -1382,13 +1399,18 @@ function EmbedVideo({ ep, onFullscreen, onBlocked, onError, onQuality }: { ep: E
             };
             offerPlayer(handle, { length: player.getDuration?.() || ep.duration || 0 });
             applyVolume();
+            offVolume?.();
             offVolume = useVolume.subscribe(applyVolume);
+            window.clearInterval(timer);
             timer = window.setInterval(() => {
+              if (disposed) { window.clearInterval(timer); return; }
+              if (useStore.getState().player !== handle) return;
               const t = player.getCurrentTime?.();
-              if (typeof t === "number" && started) track(ep, t, player.getDuration?.());
+              if (typeof t === "number" && started) track(ep, t, player.getDuration?.(), handle);
             }, 250);
           },
           onStateChange: (e: any) => {
+            if (disposed) return;
             setState(e.data);
             if (e.data === 1 || e.data === 3) pushQuality(!appliedQuality);
             if (e.data === 1 || e.data === 2 || e.data === 3) started = true;
@@ -1402,8 +1424,8 @@ function EmbedVideo({ ep, onFullscreen, onBlocked, onError, onQuality }: { ep: E
                 }
               }, 20_000);
             }
-            // Another episode is current (this page was opened while it plays): leave its state alone.
-            if (!mine()) return;
+            // Another episode or a newer player took over: leave global playback state alone.
+            if (!mine() || (handle && useStore.getState().player !== handle)) return;
             // 3 = buffering; -1/5 after a play request = still starting. 1 = playing.
             if (e.data === 3) waiting(true); else if (e.data === 1 || e.data === 2 || e.data === 0) waiting(false);
             useStore.getState().set({ playing: e.data === 1 });
@@ -1444,7 +1466,9 @@ function EmbedVideo({ ep, onFullscreen, onBlocked, onError, onQuality }: { ep: E
       window.clearTimeout(bufferWatch);
       offVolume?.();
       window.clearInterval(timer);
+      playerRef.current = null;
       try { if (started) void api.setProgress(ep.id, toContent(mapOf(ep.id), player?.getCurrentTime?.() ?? 0).at); player?.destroy?.(); } catch { /* already gone */ }
+      mount?.remove();
       if (handle) withdrawPlayer(handle);
     };
   }, [ep.id]);
@@ -1464,6 +1488,7 @@ function EmbedVideo({ ep, onFullscreen, onBlocked, onError, onQuality }: { ep: E
 /** `onFail`: the stream can't be played (stale address, or HLS unsupported here); the caller gets another. */
 function NativeVideo({ ep, src, kind, isLocal, onFullscreen, onFail, onLoaded, onQuality }: { ep: Episode; src: string; kind: "hls" | "mp4"; isLocal?: boolean; onFullscreen: () => void; onFail?: () => void; onLoaded?: () => void; onQuality?: (info: VideoQualityInfo) => void }) {
   const ref = useRef<HTMLVideoElement>(null);
+  const handleRef = useRef<PlayerHandle | null>(null);
   const hlsRef = useRef<any>(null);
   const pendingSeek = useRef<number | null>(null);
   const wantPlayRef = useRef(false);
@@ -1640,6 +1665,7 @@ function NativeVideo({ ep, src, kind, isLocal, onFullscreen, onFail, onLoaded, o
       setRate: (r: number) => { el.playbackRate = r; },
       episodeId: ep.id,
     };
+    handleRef.current = handle;
     offerPlayer(handle);
     const offVolume = followVolume(el);
     // A stream the WebView can't reach doesn't always fail: it can just never load (length stays "--:--").
@@ -1700,6 +1726,7 @@ function NativeVideo({ ep, src, kind, isLocal, onFullscreen, onFail, onLoaded, o
     }, 2000);
     return () => {
       dead = true;
+      if (handleRef.current === handle) handleRef.current = null;
       window.clearTimeout(stall);
       window.clearInterval(watch);
       window.clearInterval(audioCheck);
@@ -1709,6 +1736,9 @@ function NativeVideo({ ep, src, kind, isLocal, onFullscreen, onFail, onLoaded, o
       hls?.destroy?.();
       hlsRef.current = null;
       if (el.currentTime > 0) void api.setProgress(ep.id, toContent(mapOf(ep.id), el.currentTime).at);
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
       withdrawPlayer(handle);
     };
   }, [src, ep.id]);
@@ -1727,7 +1757,7 @@ function NativeVideo({ ep, src, kind, isLocal, onFullscreen, onFail, onLoaded, o
           pendingSeek.current = null;
           if (at > 2 && (!dur || at < dur - 2)) el.currentTime = at;
           if (wantPlayRef.current || (s.current?.id === ep.id && (s.playing || s.playWhenReady === ep.id || !!s.loadingSince))) tryPlayRef.current();
-          track(ep, el.currentTime, dur);
+          track(ep, el.currentTime, dur, handleRef.current);
           onLoaded?.();
         }}
         onCanPlay={(e) => {
@@ -1738,13 +1768,25 @@ function NativeVideo({ ep, src, kind, isLocal, onFullscreen, onFail, onLoaded, o
         }}
         onTimeUpdate={(e) => {
           if (e.currentTarget.readyState === 0) return;
-          track(ep, e.currentTarget.currentTime);
+          track(ep, e.currentTarget.currentTime, undefined, handleRef.current);
         }}
-        onPlay={(e) => { setStarted(true); setPaused(false); useStore.getState().set({ playing: true }); if (e.currentTarget.readyState < 3) waiting(true); }}
-        onWaiting={() => waiting(true)}
-        onPlaying={() => { wantPlayRef.current = false; setPaused(false); waiting(false); plog.sound("video", ep.id); }}
-        onPause={(e) => { setPaused(true); waiting(false); useStore.getState().set({ playing: false }); const at = toContent(mapOf(ep.id), e.currentTarget.currentTime).at; void api.setProgress(ep.id, at); notePlaybackProgress(ep, at, (Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0) || ep.duration); }}
-        onEnded={(e) => { setPaused(false); markEnded(ep, toContent(mapOf(ep.id), Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : e.currentTarget.currentTime).at); if (!consumeEndOfEpisodeSleepTimer()) void playNext(); }} />
+        onPlay={(e) => {
+          if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
+          setStarted(true); setPaused(false); useStore.getState().set({ playing: true }); if (e.currentTarget.readyState < 3) waiting(true);
+        }}
+        onWaiting={() => { if (handleRef.current && useStore.getState().player === handleRef.current) waiting(true); }}
+        onPlaying={() => {
+          if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
+          wantPlayRef.current = false; setPaused(false); waiting(false); plog.sound("video", ep.id);
+        }}
+        onPause={(e) => {
+          if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
+          setPaused(true); waiting(false); useStore.getState().set({ playing: false }); const at = toContent(mapOf(ep.id), e.currentTarget.currentTime).at; void api.setProgress(ep.id, at); notePlaybackProgress(ep, at, (Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0) || ep.duration);
+        }}
+        onEnded={(e) => {
+          if (!handleRef.current || useStore.getState().player !== handleRef.current) return;
+          setPaused(false); markEnded(ep, toContent(mapOf(ep.id), Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : e.currentTarget.currentTime).at); if (!consumeEndOfEpisodeSleepTimer()) void playNext();
+        }} />
       <div className="video-shield" onClick={() => toggleVideo(ep)} onDoubleClick={onFullscreen} />
       <PlayHint ep={ep} show={!started} onClick={() => toggleVideo(ep)} />
       {started && paused && <span className="paused-mark" onClick={() => toggleVideo(ep)}><Play size={22} fill="currentColor" /></span>}
@@ -1925,33 +1967,33 @@ export function Controls({ compact = false, video = false, chapters }: { compact
 function RateMenu({ rate, max }: { rate: number; max?: number }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
-    document.addEventListener("pointerdown", away);
-    window.addEventListener("keydown", esc, true);
-    return () => { document.removeEventListener("pointerdown", away); window.removeEventListener("keydown", esc, true); };
-  }, [open]);
   const shown = max && rate > max ? max : rate;
   return (
     <div className="rate-menu" ref={box}>
       <Tooltip label={t("播放速度")} disabled={open}>
         <button className={`rate-btn${shown >= 2 ? " fast" : ""}`} onClick={() => setOpen(!open)} aria-label={t("播放速度")} aria-haspopup="menu" aria-expanded={open}>{shown >= 2 && <span className="rate-bars" aria-hidden><i /><i /><i /></span>}{shown}×</button>
       </Tooltip>
-      {open && (
-        <div className="rate-pop" role="menu" aria-label={t("播放速度")}>
-          {[...RATES].reverse().map((r) => {
-            const off = !!max && r > max;
-            return (
-              <button key={r} role="menuitemradio" aria-checked={r === shown} disabled={off} title={off ? t("YouTube 视频最快 2 倍速，切到「仅音频」可以更快") : undefined}
-                className={r === shown ? "on" : ""} onClick={() => { setRate(r); setOpen(false); }}>
-                <Check size={13} className="rate-check" />{r === 1 ? t("正常") : `${r}×`}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <Popover
+        open={open}
+        onClose={() => setOpen(false)}
+        anchorRef={box}
+        align="right"
+        side="top"
+        gap={6}
+        className="rate-pop"
+        role="menu"
+        ariaLabel={t("播放速度")}
+      >
+        {[...RATES].reverse().map((r) => {
+          const off = !!max && r > max;
+          return (
+            <button key={r} role="menuitemradio" aria-checked={r === shown} disabled={off} title={off ? t("YouTube 视频最快 2 倍速，切到「仅音频」可以更快") : undefined}
+              className={r === shown ? "on" : ""} onClick={() => { setRate(r); setOpen(false); }}>
+              <Check size={13} className="rate-check" />{r === 1 ? t("正常") : `${r}×`}
+            </button>
+          );
+        })}
+      </Popover>
     </div>
   );
 }

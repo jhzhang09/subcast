@@ -1521,6 +1521,12 @@ pub async fn take_shared(ctx: &CoreCtx, ep: &Episode, lang: Option<&str>) -> Opt
         let conn = ctx.db.lock();
         let _ = db::set_blob(&conn, &ep.id, "zh", &serde_json::to_string(&tr.items).unwrap_or_default());
         let _ = db::set_blob(&conn, &ep.id, "zh-engine", "shared");
+        if tr.tier.as_deref() == Some("refined") {
+            let _ = db::set_blob(&conn, &ep.id, "zh-tier", "refined");
+            let _ = db::set_blob(&conn, &ep.id, "zh-prompt-v", &tr.prompt_version.unwrap_or(1).to_string());
+        } else {
+            let _ = db::set_blob(&conn, &ep.id, "zh-tier", "");
+        }
     }
     Some(t)
 }
@@ -2482,7 +2488,15 @@ pub async fn transcribe_local_file(
     }
 }
 
-pub async fn share_translation(ctx: &CoreCtx, episode_id: &str, engine: &str, model: &str, lang: Option<&str>) -> Result<String> {
+pub async fn share_translation(
+    ctx: &CoreCtx,
+    episode_id: &str,
+    engine: &str,
+    model: &str,
+    lang: Option<&str>,
+    tier: Option<&str>,
+    prompt_version: Option<u32>,
+) -> Result<String> {
     let want_zh = preferred_zh_lang(&preferred_ui_lang(ctx, lang));
     let (ep, t, items, made_by, share_on, install) = {
         let conn = ctx.db.lock();
@@ -2514,7 +2528,7 @@ pub async fn share_translation(ctx: &CoreCtx, episode_id: &str, engine: &str, mo
         (s, _) if s.starts_with("shared:") => (s.trim_start_matches("shared:").to_string(), String::new()),
         _ => return Ok("skipped".into()),
     };
-    if !matches!(source.as_str(), "whisper" | "qwen3" | "cloud") || items.len() != t.segments.len() {
+    if !matches!(source.as_str(), "whisper" | "qwen3" | "cloud" | "polished") || items.len() != t.segments.len() {
         return Ok("skipped".into());
     }
     let filled = items.iter().filter(|i| i.as_ref().is_some_and(|s| !s.is_empty())).count();
@@ -2542,7 +2556,7 @@ pub async fn share_translation(ctx: &CoreCtx, episode_id: &str, engine: &str, mo
         translation: Some((tr_lang.to_string(), items)),
         audio: audio_ref(ctx, episode_id),
     };
-    shared::upload_with(&keys, meta, &t.segments, engine, model).await
+    shared::upload_with_tier(&keys, meta, &t.segments, engine, model, tier, prompt_version).await
 }
 
 pub async fn shared_guide(ctx: &CoreCtx, episode_id: &str, lang: Option<&str>) -> Result<Option<String>> {
@@ -2587,6 +2601,113 @@ pub async fn share_guide(ctx: &CoreCtx, episode_id: &str, text: &str, model: &st
         return Ok("skipped".into());
     }
     shared::upload_guide(&keys, &ep.title, ep.show_title.as_deref().unwrap_or(""), &guide_lang, model, text, install).await
+}
+
+pub async fn shared_article(ctx: &CoreCtx, episode_id: &str, lang: Option<&str>) -> Result<Option<String>> {
+    let ui_lang = preferred_ui_lang(ctx, lang);
+    let ep = db::get_episode(&ctx.db.lock(), episode_id)?.ok_or_else(|| anyhow!("节目不存在"))?;
+    let Some(text) = shared::lookup_article(&shared::keys(&ep), &ui_lang).await else { return Ok(None) };
+    if matches!(ui_lang.as_str(), "zh-CN" | "zh-TW") {
+        if let Some(actual) = shared::detect_zh_script(&text) {
+            if actual != ui_lang {
+                return Ok(None);
+            }
+        }
+    }
+    let conn = ctx.db.lock();
+    let _ = db::set_blob(&conn, episode_id, "article", &text);
+    let _ = db::set_blob(&conn, episode_id, "article-from", "shared");
+    let _ = db::set_blob(&conn, episode_id, "article-lang", &ui_lang);
+    Ok(Some(text))
+}
+
+pub async fn share_article(ctx: &CoreCtx, episode_id: &str, text: &str, model: &str, lang: Option<&str>) -> Result<String> {
+    let ui_lang = preferred_ui_lang(ctx, lang);
+    let article_lang = if matches!(ui_lang.as_str(), "zh-CN" | "zh-TW") {
+        shared::detect_zh_script(text).unwrap_or(&ui_lang).to_string()
+    } else {
+        ui_lang
+    };
+    let (ep, on, install) = {
+        let conn = ctx.db.lock();
+        let ep = db::get_episode(&conn, episode_id)?.ok_or_else(|| anyhow!("节目不存在"))?;
+        let on = db::get_setting(&conn, "app")
+            .ok()
+            .flatten()
+            .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+            .and_then(|s| s["shareTranscripts"].as_bool())
+            .unwrap_or(true);
+        let _ = db::set_blob(&conn, episode_id, "article-from", "");
+        (ep, on, install_id(&conn))
+    };
+    let keys = shared::keys(&ep);
+    if !on || keys.is_empty() {
+        return Ok("skipped".into());
+    }
+    shared::upload_article(&keys, &ep.title, ep.show_title.as_deref().unwrap_or(""), &article_lang, model, text, install).await
+}
+
+pub async fn shared_chapters(ctx: &CoreCtx, episode_id: &str, lang: Option<&str>) -> Result<Option<String>> {
+    let ui_lang = preferred_ui_lang(ctx, lang);
+    let ep = db::get_episode(&ctx.db.lock(), episode_id)?.ok_or_else(|| anyhow!("节目不存在"))?;
+    let Some(chapters) = shared::lookup_chapters(&shared::keys(&ep), &ui_lang).await else {
+        return Ok(None);
+    };
+    if matches!(ui_lang.as_str(), "zh-CN" | "zh-TW") {
+        let joined = chapters.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join(" ");
+        if let Some(actual) = shared::detect_zh_script(&joined) {
+            if actual != ui_lang {
+                return Ok(None);
+            }
+        }
+    }
+    #[derive(serde::Serialize)]
+    struct StoredChapter<'a> {
+        start: f64,
+        title: &'a str,
+        source: &'static str,
+    }
+    let stored: Vec<StoredChapter<'_>> = chapters
+        .iter()
+        .map(|c| StoredChapter { start: c.start, title: &c.title, source: "ai" })
+        .collect();
+    let json = serde_json::to_string(&stored)?;
+    let conn = ctx.db.lock();
+    let _ = db::set_blob(&conn, episode_id, "ai-chapters", &json);
+    let _ = db::set_blob(&conn, episode_id, "chapters-from", "shared");
+    let _ = db::set_blob(&conn, episode_id, "chapters-lang", &ui_lang);
+    Ok(Some(json))
+}
+
+pub async fn share_chapters(ctx: &CoreCtx, episode_id: &str, json: &str, model: &str, lang: Option<&str>) -> Result<String> {
+    let chapters: Vec<shared::SharedChapter> = serde_json::from_str(json)?;
+    if chapters.len() < 2 {
+        return Ok("skipped".into());
+    }
+    let ui_lang = preferred_ui_lang(ctx, lang);
+    let joined = chapters.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join(" ");
+    let chapters_lang = if matches!(ui_lang.as_str(), "zh-CN" | "zh-TW") {
+        shared::detect_zh_script(&joined).unwrap_or(&ui_lang).to_string()
+    } else {
+        ui_lang
+    };
+    let (ep, on, install) = {
+        let conn = ctx.db.lock();
+        let ep = db::get_episode(&conn, episode_id)?.ok_or_else(|| anyhow!("节目不存在"))?;
+        let on = db::get_setting(&conn, "app")
+            .ok()
+            .flatten()
+            .and_then(|r| serde_json::from_str::<Value>(&r).ok())
+            .and_then(|s| s["shareTranscripts"].as_bool())
+            .unwrap_or(true);
+        let _ = db::set_blob(&conn, episode_id, "chapters-from", "");
+        (ep, on, install_id(&conn))
+    };
+    let keys = shared::keys(&ep);
+    if !on || keys.is_empty() {
+        return Ok("skipped".into());
+    }
+    shared::upload_chapters(&keys, &ep.title, ep.show_title.as_deref().unwrap_or(""), &chapters_lang, model, &chapters, install).await
 }
 
 pub fn install_id(conn: &Connection) -> String {

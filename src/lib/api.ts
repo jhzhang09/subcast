@@ -198,6 +198,12 @@ export const api = {
   /** A 导读 someone shared (saved as this episode's own when found). */
   sharedGuide: (episodeId: string, lang = uiLang()) => invoke<string | null>("shared_guide", { episodeId, lang }),
   shareGuide: (episodeId: string, text: string, model: string, lang = uiLang()) => invoke<string>("share_guide", { episodeId, text, model, lang }),
+  /** An AI 精读长文 someone shared (saved as this episode's own when found). */
+  sharedArticle: (episodeId: string, lang = uiLang()) => invoke<string | null>("shared_article", { episodeId, lang }),
+  shareArticle: (episodeId: string, text: string, model: string, lang = uiLang()) => invoke<string>("share_article", { episodeId, text, model, lang }),
+  /** AI chapters someone shared for this episode (saved as `ai-chapters` when found). */
+  sharedChapters: (episodeId: string, lang = uiLang()) => invoke<string | null>("shared_chapters", { episodeId, lang }),
+  shareChapters: (episodeId: string, json: string, model: string, lang = uiLang()) => invoke<string>("share_chapters", { episodeId, json, model, lang }),
   asrElsewhere: () => invoke<{ app: string; format: string }[]>("asr_elsewhere"),
   rescanModels: () => invoke<void>("rescan_models"),
   downloadModel: (id: string, mirrorFirst: boolean) => invoke<void>("download_model", { id, mirrorFirst }),
@@ -236,7 +242,8 @@ export const api = {
   networkCheck: () => invoke<{ checks: NetCheck[]; webviewProxy: string }>("network_check"),
   youtubeStream: (videoId: string, mode: "native-hls" | "proxy-hls" | "mp4", fresh = false) => invoke<{ url: string; kind: "hls" | "mp4"; duration?: number | null; expiresAt?: number | null }>("youtube_stream", { videoId, mode, fresh }),
   uiReady: () => invoke<{ shell: string; build: number | null }>("ui_ready"),
-  shareTranslation: (episodeId: string, engine: string, model: string, lang = uiLang()) => invoke<string>("share_translation", { episodeId, engine, model, lang }),
+  shareTranslation: (episodeId: string, engine: string, model: string, lang = uiLang(), tier?: string, promptVersion?: number) =>
+    invoke<string>("share_translation", { episodeId, engine, model, lang, tier, promptVersion }),
   exportOpml: () => invoke<string>("export_opml"),
   uiCheck: () => invoke<string>("ui_check"),
   refreshConfig: () => invoke<void>("refresh_config"),

@@ -3,9 +3,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Segment } from "./api.ts";
 import {
-  canSwap, caughtUp, checkCandidate, consistencyPass, findInconsistent, groupScenes, overSpeed, parseCritic,
-  refineScene, sceneOrder, sceneReady, type RefineAsk, type RefineLine,
+  canSwap, caughtUp, checkCandidate, consistencyPass, defaultRefineConcurrency, findInconsistent, groupScenes, overSpeed,
+  parseCritic, refineScene, sceneOrder, sceneReady, type RefineAsk, type RefineLine,
 } from "./refine.ts";
+import { stripLeadingSpeakerDash } from "./lineProtocol.ts";
 
 /** n segments of `len` seconds, back to back with `gap` seconds between; every `endEvery`-th ends a sentence. */
 function segs(n: number, len = 4, gap = 0.2, endEvery = 3, pauses: Record<number, number> = {}): Segment[] {
@@ -188,4 +189,39 @@ test("consistency pass fixes only lines that end up using the wanted rendering",
   const ask = scripted({ "You fix": "2|有人说通用人工智能永远不会来。\n3|AGI，真的？" });
   const fixed = await consistencyPass(lines, ask, { variant: "zh-CN", brief: "", ctx });
   assert.deepEqual([...fixed], [[2, "有人说通用人工智能永远不会来。"]]);
+});
+
+test("stripLeadingSpeakerDash removes speaker change dashes but keeps negative numbers", () => {
+  assert.equal(stripLeadingSpeakerDash("- 它们本来不该上网。"), "它们本来不该上网。");
+  assert.equal(stripLeadingSpeakerDash("-所以有多个智能体"), "所以有多个智能体");
+  assert.equal(stripLeadingSpeakerDash("— 我同意。"), "我同意。");
+  assert.equal(stripLeadingSpeakerDash("-5℃ 左右"), "-5℃ 左右");
+});
+
+test("defaultRefineConcurrency adapts to provider class", () => {
+  assert.equal(defaultRefineConcurrency({ id: "deepseek", baseUrl: "https://api.deepseek.com/v1" }), 5);
+  assert.equal(defaultRefineConcurrency({ id: "ollama", group: "local" }), 1);
+  assert.equal(defaultRefineConcurrency({ id: "cli-claude", protocol: "cli" }), 2);
+  assert.equal(defaultRefineConcurrency(null), 3);
+});
+
+test("second critic round runs for accuracy flags and skips fluency-only scenes", async () => {
+  const lines = [line(1, "That is good.", "那很好。")];
+  const fluencyLog: string[] = [];
+  const askFluency = scripted({
+    "You rewrite": "1|那不错。",
+    "You are a strict reviewer": "1|fluency|有点生硬",
+    "You fix": "1|挺不错的。",
+  }, fluencyLog);
+  await refineScene(lines, askFluency, { variant: "zh-CN", brief: "" });
+  assert.deepEqual(fluencyLog, ["writer:You rewrite", "reviewer:You are a strict reviewer", "writer:You fix"]);
+
+  const accLog: string[] = [];
+  const askAcc = scripted({
+    "You rewrite": "1|那不好。",
+    "You are a strict reviewer": (u) => (u.includes("那不好") ? "1|accuracy|漏了肯定" : "OK"),
+    "You fix": "1|那挺好的。",
+  }, accLog);
+  await refineScene(lines, askAcc, { variant: "zh-CN", brief: "" });
+  assert.deepEqual(accLog, ["writer:You rewrite", "reviewer:You are a strict reviewer", "writer:You fix", "reviewer:You are a strict reviewer"]);
 });

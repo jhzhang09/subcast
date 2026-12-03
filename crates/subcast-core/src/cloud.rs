@@ -139,7 +139,7 @@ async fn recognize_chunk(cfg: &CloudAsr, key: &str, wav: Vec<u8>, samples_slice:
                                 if wt.is_empty() { return None; }
                                 let ws = offset + w["start_time"].as_f64()? / 1000.0;
                                 let we = offset + w["end_time"].as_f64().unwrap_or(0.0) / 1000.0;
-                                Some(WordTiming { s: ws, e: we.max(ws + 0.02), w: wt })
+                                Some(WordTiming::new(ws, we.max(ws + 0.02), wt))
                             }).collect();
                             Some(Segment { speaker: None,
                                 start: offset + u["start_time"].as_f64().unwrap_or(0.0) / 1000.0,
@@ -156,7 +156,7 @@ async fn recognize_chunk(cfg: &CloudAsr, key: &str, wav: Vec<u8>, samples_slice:
                         if wt.is_empty() { return None; }
                         let ws = offset + w["start"].as_f64()?;
                         let we = offset + w["end"].as_f64().unwrap_or(ws);
-                        Some(WordTiming { s: ws, e: we.max(ws + 0.02), w: wt })
+                        Some(WordTiming::new(ws, we.max(ws + 0.02), wt))
                     }).collect();
                     let segs = v["segments"].as_array().cloned().unwrap_or_default();
                     if !segs.is_empty() {

@@ -10,9 +10,9 @@ import { llmChat, type ChatMessage, type Provider, type Segment } from "./api";
 import { clock } from "./format";
 import { lang, t, targetZh, type Lang } from "./i18n";
 import { extractCandidateTerms, type GlossarySpeaker, type GlossaryTerm } from "./terms";
-import { parseLineProtocol } from "./lineProtocol";
+import { parseLineProtocol, stripLeadingSpeakerDash } from "./lineProtocol";
 
-export { parseLineProtocol };
+export { parseLineProtocol, stripLeadingSpeakerDash };
 
 // ---- subtitle translation ---------------------------------------------------------------------------------
 // Synthesised from qiaomu-clipper (salvage + re-ask only the missing ids), VideoLingo (an episode summary and a
@@ -47,7 +47,7 @@ id|translation
 Never merge, split or move content between ids. If a sentence spans several ids, translate each fragment so it reads naturally on its own without adding ellipses.
 3. Use CONTEXT_BEFORE/CONTEXT_AFTER only to understand meaning; do not translate or output them.
 4. When a GLOSSARY term appears, output only its rendering, never the source term in parentheses. One meaning, one rendering: keep every name and term consistent throughout. Use the established Chinese name when Chinese readers commonly use one (${examples}); keep products, code, URLs and people without a well-known Chinese name in their original form.
-5. Drop meaningless fillers (uh, um, you know, I mean, like) and accidental repetitions; keep meaningful hesitation and tone. Use natural Chinese word order and full-width punctuation. End a complete sentence with its punctuation (。？！); only a line whose sentence continues in the next id may end without it.
+5. Drop meaningless fillers (uh, um, you know, I mean, like), accidental repetitions and leading speaker dashes ("- "); keep meaningful hesitation and tone. Use natural Chinese word order and full-width punctuation. End a complete sentence with its punctuation (。？！); only a line whose sentence continues in the next id may end without it.
 6. A line already in Chinese stays as it is. A line with only music or noise outputs id| (nothing after the pipe). Replace any newlines inside a line with a space.
 Output ONLY the id|translation lines in order, one per line. No JSON, no Markdown, no commentary.`;
 };
@@ -205,17 +205,19 @@ function formatLinePayload(
   const parts: string[] = [];
   if (before) parts.push(`CONTEXT_BEFORE: ${before}`);
   parts.push("LINES:");
-  for (const id of ids) parts.push(`${id}|${segments[id].text.replace(/\r?\n/g, " ")}`);
+  for (const id of ids) parts.push(`${id}|${stripLeadingSpeakerDash(segments[id].text.replace(/\r?\n/g, " "))}`);
   if (after) parts.push(`CONTEXT_AFTER: ${after}`);
   return parts.join("\n");
 }
 
-function normalizePunctuation(segments: Segment[], map: Map<number, string>) {
-  for (const [id, text] of map) {
+function normalizeTranslations(segments: Segment[], map: Map<number, string>) {
+  for (const [id, raw] of map) {
+    let text = stripLeadingSpeakerDash(raw).trim();
     const end = segments[id].text.trim().match(/([.?!])["”')]*$/)?.[1];
     if (end && text && /[\p{L}\p{N}）)」”]$/u.test(text)) {
-      map.set(id, text + (end === "?" ? "？" : end === "!" ? "！" : "。"));
+      text = text + (end === "?" ? "？" : end === "!" ? "！" : "。");
     }
+    map.set(id, text);
   }
 }
 
@@ -257,7 +259,7 @@ export async function translateBatch(provider: Provider, segments: Segment[], ba
           }
         }
         if (fresh.size) {
-          normalizePunctuation(segments, fresh);
+          normalizeTranslations(segments, fresh);
           o.onPartial!(fresh);
         }
       }
@@ -281,7 +283,7 @@ export async function translateBatch(provider: Provider, segments: Segment[], ba
     out = new Map([...out, ...again]);
   }
   if (!out.size) throw new Error(t("译文不完整"));
-  normalizePunctuation(segments, out);
+  normalizeTranslations(segments, out);
 
   if (o.polish && out.size) {
     const flagged = [...out].filter(([id, draft]) => needsPolish(segments[id].text, draft, o.ctx));
@@ -295,7 +297,7 @@ export async function translateBatch(provider: Provider, segments: Segment[], ba
           flagged.map(([id]) => id),
         );
         for (const [id, text] of better) if (text) out.set(id, text);
-        normalizePunctuation(segments, out);
+        normalizeTranslations(segments, out);
       } catch (e) { if (o.signal?.aborted) throw e; }
     }
   }
@@ -420,16 +422,27 @@ export function askEpisode(opts: {
 }
 
 // i18n-ignore-start (prompts sent to the model)
-const ARTICLE_SYSTEM = (title: string, show: string, isOfficial?: boolean) => `你是一位擅长把深度长谈改写成高质量中文深度长文的编辑（类似《晚点》《人物》《少数派》或乔木精读专栏的风格）。
+const ARTICLE_SYSTEM = (title: string, show: string, isOfficial?: boolean) => `你是一位顶级的深度特稿主笔与中文排版编辑（兼具《纽约时报》Magazine 的现场张力、《单读》与《晚点》的思想密度和出版级阅读节奏）。
 节目：${show}
 本期：${title}
 
-请基于用户提供的${isOfficial ? "官方原文稿件" : "节目完整文稿"}，用${answerLang()}写一篇结构清晰、可直接独立阅读的深度解读长文：
-要求：
-1. 开篇 200 字内交代对话背景、核心议题以及为什么这期值得读。
-2. 用 4–7 个有洞察力的主题小标题组织全文，每个小标题下写透逻辑链条、细节案例、数字依据与不同观点的交锋，不要流水账式的「接着他聊了…」。
-3. 适时保留核心原话（可中英对照或用引用块呈现），不要编造节目里没说过的内容。
-4. 结尾用「最后」或「延伸思考」收束，提炼 2–3 条对听众最有启发的思考或行动线索。`;
+请基于用户提供的${isOfficial ? "官方原文稿件" : "节目完整文稿"}，用${answerLang()}撰写一篇可直接独立刊发的深度特稿长文，严格遵守以下结构与微排版规范：
+
+1. **杂志式开篇（禁止出现「开篇」「引言」「导语」「总结」等标签型小标题）**：
+   - 第一行必须是 \`# 主标题\`（28 字以内，有新闻判断力与张力，不做标题党）。
+   - 紧接一条单段 \`>\` 导语（Standfirst，45–80 字）：一句点透这期对话最核心的矛盾、反转或判断标准。
+   - 随后直接写 1–2 段场景化导入正文，用具体瞬间、人物动作或数字带入主题。
+
+2. **递进式章节**：
+   - 用 4–6 个有观点、有画面感的 \`## 小标题\` 推进全篇（事实证据 → 底层机制与分歧 → 反常识洞察 → 现实影响），杜绝“接着他聊了……”式的流水账。
+   - 结尾用有判断力的 \`## 小标题\` 收束，提炼 2–3 条可带走的思考框架或行动线索。
+
+3. **中文微排版与阅读节奏铁律**：
+   - **短段落呼吸感**：每段严格控制在 60–130 字（2–4 句），长短句交替；绝不写超过 160 字的密集文字墙。
+   - **克制加粗**：每段最多 **1 处**关键短语加粗（≤12 字），严禁整句加粗。
+   - **规范标点与间距**：全程全角中文标点，优先直角引号「」；中文与英文/数字之间加半角空格（如「2026 年」「1,200 个 AI」）；不用「值得注意的是」「不难看出」「随着……的发展」等空洞套话。
+   - **双语原话引文**：精选 2–4 处最有分量的原话用 \`>\` 引用块呈现，**必须附上精准传神的中文意译**（中文在前、英文原话在次行，末行用 \`> — 说话人 [mm:ss]\` 署名），严禁只放一段无翻译的英文。
+   - **时间锚点与结构化对比**：关键事实或原话后自然保留 \`[mm:ss]\` 时间戳；涉及多方观点、时间线或数据对比时，可适度使用 1 个简洁的 Markdown 表格或精炼要点列表。`;
 
 export async function writeArticle(opts: {
   provider: Provider;

@@ -1,7 +1,7 @@
 /**
- * [INPUT]: depends on parseLineProtocol from ./lineProtocol, isUntranslated from ./translationCheck, mentions from ./terms
+ * [INPUT]: depends on parseLineProtocol and stripLeadingSpeakerDash from ./lineProtocol, isUntranslated from ./translationCheck, mentions from ./terms
  *          (all pure, imported with ".ts" so node runs this file); Segment and EpisodeContext as types only.
- * [OUTPUT]: exports REFINE (tunables), groupScenes, sceneOrder, hasDraft, sceneReady, caughtUp, canSwap, overSpeed, displayLength,
+ * [OUTPUT]: exports REFINE (tunables), defaultRefineConcurrency, groupScenes, sceneOrder, hasDraft, sceneReady, caughtUp, canSwap, overSpeed, displayLength,
  *           checkCandidate, parseCritic, findInconsistent, the five refine prompts, refineScene, consistencyPass,
  *           and the Scene / RefineLine / RefineAsk / RefineOptions / SceneStats types.
  * [POS]: the refine-tier engine of src/lib (plan §V.3, §8). Pure logic plus LLM passes behind an injected RefineAsk,
@@ -12,7 +12,7 @@
 // Run the tests: node src/lib/refine.test.ts
 import type { Segment } from "./api";
 import type { EpisodeContext } from "./ai";
-import { parseLineProtocol } from "./lineProtocol.ts";
+import { parseLineProtocol, stripLeadingSpeakerDash } from "./lineProtocol.ts";
 import { mentions } from "./terms.ts";
 import { isUntranslated } from "./translationCheck.ts";
 
@@ -36,6 +36,20 @@ export const REFINE = {
   lookahead: 60,
   concurrency: 2,
 };
+
+/** Default background refine concurrency by provider: fast cloud APIs run 5 scenes at once, local models run 1. */
+export function defaultRefineConcurrency(p?: { id?: string; baseUrl?: string; group?: string; protocol?: string } | null): number {
+  if (!p) return 3;
+  if (p.group === "local" && p.id !== "magpie") return 1;
+  if (p.protocol === "cli") return 2;
+  if (
+    p.id === "magpie"
+    || /deepseek|siliconflow|openrouter|openai|generativelanguage|tokendance/i.test(`${p.id ?? ""}${p.baseUrl ?? ""}`)
+  ) {
+    return 5;
+  }
+  return 3;
+}
 
 /** A run of consecutive segments, ids inclusive. */
 export interface Scene { first: number; last: number; start: number; end: number }
@@ -193,7 +207,7 @@ Rules:
 1. Keep every fact, name, number, negation, hedge and joke of ORIG. Add, explain or drop nothing.
 2. Each id keeps its own content. Never merge, split or move content between ids.
 3. Sound like the speaker: casual stays casual; keep each person's register and forms of address.
-4. Remove translationese: source word order, idioms translated word for word, needless 被/的/一个, stiff written words in speech.
+4. Remove translationese: source word order, idioms translated word for word, needless 被/的/一个, stiff written words in speech. Drop any leading speaker dash ("- ").
 5. Use GLOSSARY renderings only, never the source term in parentheses.
 6. If DRAFT is already natural and correct, return it unchanged.
 Output ONLY id|text lines, one per input id, in input order. No commentary.
@@ -295,12 +309,13 @@ async function tryAsk(ask: RefineAsk, role: "writer" | "reviewer", system: strin
 function accept(lines: RefineLine[], cur: Map<number, string>, got: Map<number, string>, stats: SceneStats, extra?: (l: RefineLine, c: string) => boolean): number[] {
   const changed: number[] = [];
   for (const l of lines) {
-    const c = got.get(l.id);
-    if (c == null) continue;
+    const raw = got.get(l.id);
+    if (raw == null) continue;
+    const c = stripLeadingSpeakerDash(raw).trim();
     const base = cur.get(l.id)!;
-    if (c.trim() === base) continue;
-    if (checkCandidate(l.src, base, c) || (extra && !extra(l, c.trim()))) { stats.rejected++; continue; }
-    cur.set(l.id, c.trim());
+    if (c === base) continue;
+    if (checkCandidate(l.src, base, c) || (extra && !extra(l, c))) { stats.rejected++; continue; }
+    cur.set(l.id, c);
     changed.push(l.id);
   }
   return changed;
@@ -312,7 +327,7 @@ function accept(lines: RefineLine[], cur: Map<number, string>, got: Map<number, 
  *  Only cancelling throws. */
 export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: RefineOptions): Promise<{ out: Map<number, string>; stats: SceneStats; ok: boolean }> {
   const stats = newStats();
-  const cur = new Map(lines.map((l) => [l.id, l.draft.trim()]));
+  const cur = new Map(lines.map((l) => [l.id, stripLeadingSpeakerDash(l.draft).trim()]));
   const ids = lines.map((l) => l.id);
   const byId = new Map(lines.map((l) => [l.id, l]));
   if (!lines.length) return { out: cur, stats, ok: true };
@@ -322,7 +337,7 @@ export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: Refine
   if (!rewrite) return { out: cur, stats, ok: false };
   stats.rewritten = accept(lines, cur, parseLineProtocol(rewrite, ids), stats).length;
 
-  // (b)+(c) critic, then revise the flagged lines with its notes; the next round reviews only what changed
+  // (b)+(c) critic, then revise the flagged lines with its notes; a 2nd review runs only when round 0 caught accuracy errors.
   let review = ids;
   for (let round = 0; round < (o.rounds ?? REFINE.rounds) && review.length; round++) {
     const answer = await tryAsk(ask, "reviewer", CRITIC_SYSTEM(o.variant, o.brief), review.map((id) => `${id}|ORIG: ${orig(byId.get(id)!)} || ZH: ${cur.get(id)}`).join("\n"), stats, o.signal);
@@ -330,6 +345,7 @@ export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: Refine
     const flags = parseCritic(answer, review);
     if (!flags.size) break;
     stats.flagged += flags.size;
+    const hasAccuracy = [...flags.values()].some((f) => f.category === "accuracy");
     const flagged = lines.filter((l) => flags.has(l.id));
     const fixed = await tryAsk(ask, "writer", REVISE_SYSTEM(o.variant, o.brief), flagged.map((l) => {
       const f = flags.get(l.id)!;
@@ -338,6 +354,7 @@ export async function refineScene(lines: RefineLine[], ask: RefineAsk, o: Refine
     if (!fixed) break;
     review = accept(flagged, cur, parseLineProtocol(fixed, flagged.map((l) => l.id)), stats);
     stats.revised += review.length;
+    if (!hasAccuracy) break;
   }
 
   // (d) display fit: only lines that read too fast; the reviewer confirms nothing was lost

@@ -2,7 +2,7 @@
  * [INPUT]: depends on a TmBackend (load/save/lang) that jobs.ts wires to api.getBlob/setBlob and i18n.targetZh;
  *          depends on the Segment type from ./api (type only, so node runs this file without the app).
  * [OUTPUT]: exports normalizeSource, sourceKey, configureMemory, lookup, put, fillFromMemory, importItems, flush,
- *           putMany and the TmEntry/TmMeta/TmBackend types.
+ *           putMany, clearRefinedMemory and the TmEntry/TmMeta/TmBackend types.
  * [POS]: the translation memory of src/lib. Line translations live twice: items[] by segment index (blob "zh",
  *        read by the UI) and here by normalized source text, so a re-segmented, polished or streamed transcript
  *        reuses every line whose text it has seen. jobs.ts writes whole-episode lines (q "fast"); liveTranslate.ts
@@ -172,6 +172,20 @@ export async function importItems(epId: string, segments: Segment[], items: (str
     b.entries.set(key, { t, ...meta });
     changed = true;
   });
+  if (changed) schedule(epId, lang, b);
+}
+
+/** Removes all refined entries for an episode (e.g. before a full retranslation) so refine re-runs from scratch. */
+export async function clearRefinedMemory(epId: string): Promise<void> {
+  const lang = backend.lang();
+  const b = await book(epId);
+  let changed = false;
+  for (const [k, v] of b.entries) {
+    if (v.q === "refined") {
+      b.entries.delete(k);
+      changed = true;
+    }
+  }
   if (changed) schedule(epId, lang, b);
 }
 

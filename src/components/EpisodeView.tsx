@@ -32,6 +32,7 @@ import { providerFor, seekSoon, useStore } from "../store";
 import { ArticlePanel, ChatPanel, SummaryPanel } from "./AiPanels";
 import { ChapterPopover } from "./ChapterPopover";
 import { QuotesPanel } from "./QuotesPanel";
+import { Popover } from "./Popover";
 import { Tooltip } from "./Tooltip";
 import { summarizeSnip } from "../lib/ai";
 import { generateAndSaveChapters, loadEpisodeChapters, useChapters } from "../lib/chapters";
@@ -514,14 +515,6 @@ function EpisodeMoreMenu({ ep, isCurrent, watched, sub, onExportMd, onGenerateCh
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const epShow = useStore((s) => s.shows.find((x) => x.id === ep.showId));
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } };
-    document.addEventListener("pointerdown", away);
-    window.addEventListener("keydown", esc, true);
-    return () => { document.removeEventListener("pointerdown", away); window.removeEventListener("keydown", esc, true); };
-  }, [open]);
   const s = Math.floor(isCurrent ? useStore.getState().time : ep.progress ?? 0);
   const platformLinks = episodePlatformLinks(ep, epShow, s);
   return (
@@ -531,9 +524,17 @@ function EpisodeMoreMenu({ ep, isCurrent, watched, sub, onExportMd, onGenerateCh
           <MoreHorizontal size={15} />
         </button>
       </Tooltip>
-      {open && (
-        <div className="menu right" role="menu">
-          {(ep.audioUrl || ep.videoId) && (
+      <Popover
+        open={open}
+        onClose={() => setOpen(false)}
+        anchorRef={box}
+        align="right"
+        side="bottom"
+        gap={6}
+        className="menu right"
+        role="menu"
+      >
+        {(ep.audioUrl || ep.videoId) && (
             <>
               <button role="menuitem" onClick={() => { setOpen(false); addNextInQueue(ep); }}>
                 <ListStart size={14} /> {t("下一首播放")}
@@ -576,8 +577,7 @@ function EpisodeMoreMenu({ ep, isCurrent, watched, sub, onExportMd, onGenerateCh
               {lnk.label}
             </button>
           ))}
-        </div>
-      )}
+      </Popover>
     </div>
   );
 }
@@ -722,14 +722,6 @@ function DownloadButton({ ep }: { ep: Episode }) {
   const go = useStore((s) => s.go);
   const saved = useOffline((s) => s.saved[ep.id]);
   const progress = useOffline((s) => s.active[ep.id]);
-  useEffect(() => {
-    if (!menu) return;
-    const away = (e: PointerEvent) => { if (!menuBox.current?.contains(e.target as Node)) setMenu(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setMenu(false); } };
-    document.addEventListener("pointerdown", away);
-    window.addEventListener("keydown", esc, true);
-    return () => { document.removeEventListener("pointerdown", away); window.removeEventListener("keydown", esc, true); };
-  }, [menu]);
   if (!ep.audioUrl && !ep.videoId) return null;
   if (progress !== undefined) {
     const r = 7, c = 2 * Math.PI * r;
@@ -753,17 +745,24 @@ function DownloadButton({ ep }: { ep: Episode }) {
         <Tooltip label={t("已下载 · {size}", { size: bytes(saved.bytes) })} disabled={menu}>
           <button className="round-btn dl-done" aria-label={t("已下载 · {size}", { size: bytes(saved.bytes) })} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><DoneCheck fresh={fresh} /></button>
         </Tooltip>
-        {menu && (
-          <div className="menu right" role="menu">
-            <p className="menu-note">{t("已下载 · {size}", { size: bytes(saved.bytes) })}</p>
-            <button role="menuitem" onClick={() => { close(); void api.revealDownload(ep.id).catch((e) => notify(errorText(e))); }}><FolderOpen size={14} /> {t("在文件夹中显示")}</button>
-            {ep.videoId && !/\.(mp4|m4v|mov|webm)$/i.test(saved.path) && (
-              <button role="menuitem" onClick={() => { close(); void removeDownload(ep.id).then(() => downloadEpisode(ep)); }}><ArrowDownToLine size={14} /> {t("改为下载视频")}</button>
-            )}
-            <button role="menuitem" onClick={() => { close(); go({ kind: "downloads" }); }}><ArrowDownToLine size={14} /> {t("管理全部下载")}</button>
-            <button role="menuitem" className="danger" onClick={() => { close(); void ask({ title: ep.videoId ? t("删除这一集已下载的文件？") : t("删除这一集已下载的音频？"), message: t("之后在线播放，字幕和进度都会保留。"), ok: t("删除"), danger: true }).then((yes) => { if (yes) void removeDownload(ep.id); }); }}><Trash2 size={14} /> {t("删除下载")}</button>
-          </div>
-        )}
+        <Popover
+          open={menu}
+          onClose={close}
+          anchorRef={menuBox}
+          align="right"
+          side="bottom"
+          gap={6}
+          className="menu right"
+          role="menu"
+        >
+          <p className="menu-note">{t("已下载 · {size}", { size: bytes(saved.bytes) })}</p>
+          <button role="menuitem" onClick={() => { close(); void api.revealDownload(ep.id).catch((e) => notify(errorText(e))); }}><FolderOpen size={14} /> {t("在文件夹中显示")}</button>
+          {ep.videoId && !/\.(mp4|m4v|mov|webm)$/i.test(saved.path) && (
+            <button role="menuitem" onClick={() => { close(); void removeDownload(ep.id).then(() => downloadEpisode(ep)); }}><ArrowDownToLine size={14} /> {t("改为下载视频")}</button>
+          )}
+          <button role="menuitem" onClick={() => { close(); go({ kind: "downloads" }); }}><ArrowDownToLine size={14} /> {t("管理全部下载")}</button>
+          <button role="menuitem" className="danger" onClick={() => { close(); void ask({ title: ep.videoId ? t("删除这一集已下载的文件？") : t("删除这一集已下载的音频？"), message: t("之后在线播放，字幕和进度都会保留。"), ok: t("删除"), danger: true }).then((yes) => { if (yes) void removeDownload(ep.id); }); }}><Trash2 size={14} /> {t("删除下载")}</button>
+        </Popover>
       </div>
     );
   }
@@ -834,8 +833,8 @@ function EpisodeBody({ ep, tab, setTab, startAudio }: { ep: Episode; tab: Tab; s
   const shownTab: Tab = below && tab === "transcript" ? (hasDeep ? "deep" : "summary") : tab;
 
   const generateChapters = () => {
-    const provider = providerFor(useStore.getState().settings, "chat");
-    if (!provider) { useStore.getState().openSettings("model"); return; }
+    const provider = providerFor(useStore.getState().settings, "chapters");
+    if (!provider) { useStore.getState().openSettings("ai"); return; }
     void generateAndSaveChapters({ ep, provider, segments: transcript?.segments, translation: translation?.items })
       .then((chs) => useStore.getState().notify(chs.length ? t("已生成 {n} 个章节", { n: chs.length }) : t("未提取出有效章节")))
       .catch((e) => useStore.getState().notify(errorText(e)));
@@ -860,7 +859,7 @@ function EpisodeBody({ ep, tab, setTab, startAudio }: { ep: Episode; tab: Tab; s
     const origLines = picked.map((x) => x.seg.text.trim()).filter(Boolean);
     const zhLines = picked.map((x) => translation?.items[x.idx]?.trim()).filter(Boolean) as string[];
     const anchor = picked[0].seg.start;
-    const provider = providerFor(useStore.getState().settings, "chat");
+    const provider = providerFor(useStore.getState().settings, "default");
     setSnipBusy(true);
     try {
       let zh = zhLines.join(" ") || origLines.join(" ");
@@ -984,21 +983,6 @@ function EpisodeBody({ ep, tab, setTab, startAudio }: { ep: Episode; tab: Tab; s
               </p>
               <h1>{titleZh ?? ep.title}</h1>
               {titleZh && titleZh !== ep.title && <p className="orig-line clamp1">{ep.title}</p>}
-              {(chapters.length > 0 || hasAiContext) && (
-                <div className="ep-chapters-bar">
-                  <ChapterPopover
-                    chapters={chapters}
-                    currentTime={currentTime}
-                    busy={chaptersBusy}
-                    hasAiContext={hasAiContext}
-                    onSeek={(sec) => {
-                      if (isCurrent) useStore.getState().player?.seek(sec);
-                      else { load({ ...ep, progress: sec }); seekSoon(sec); playSoon(ep.id); }
-                    }}
-                    onGenerate={generateChapters}
-                  />
-                </div>
-              )}
             </div>
             {!panelOpen && (
               <Tooltip label={t("显示字幕栏")} shortcut="⌘\">
@@ -1033,10 +1017,29 @@ function EpisodeBody({ ep, tab, setTab, startAudio }: { ep: Episode; tab: Tab; s
               hasTranscript={!!transcript?.segments.length}
             />
           </div>
-          {both && (
-            <div className="media-switch seg-control" role="radiogroup" aria-label={t("播放方式")}>
-              <button role="radio" aria-checked={!audioMode} className={!audioMode ? "on" : ""} onClick={() => audioMode && void switchTo(false)}>{t("视频")}</button>
-              <button role="radio" aria-checked={audioMode} className={audioMode ? "on" : ""} onClick={() => !audioMode && void switchTo(true)}>{t("仅音频")}</button>
+          {(chapters.length > 0 || hasAiContext || both) && (
+            <div className={`ep-stage-bar${showVideo ? " is-video" : ""}`}>
+              <div className="ep-stage-bar-left">
+                {(chapters.length > 0 || hasAiContext) && (
+                  <ChapterPopover
+                    chapters={chapters}
+                    currentTime={currentTime}
+                    busy={chaptersBusy}
+                    hasAiContext={hasAiContext}
+                    onSeek={(sec) => {
+                      if (isCurrent) useStore.getState().player?.seek(sec);
+                      else { load({ ...ep, progress: sec }); seekSoon(sec); playSoon(ep.id); }
+                    }}
+                    onGenerate={generateChapters}
+                  />
+                )}
+              </div>
+              {both && (
+                <div className="media-switch seg-control" role="radiogroup" aria-label={t("播放方式")}>
+                  <button role="radio" aria-checked={!audioMode} className={!audioMode ? "on" : ""} onClick={() => audioMode && void switchTo(false)}>{t("视频")}</button>
+                  <button role="radio" aria-checked={audioMode} className={audioMode ? "on" : ""} onClick={() => !audioMode && void switchTo(true)}>{t("仅音频")}</button>
+                </div>
+              )}
             </div>
           )}
           {showVideo ? (

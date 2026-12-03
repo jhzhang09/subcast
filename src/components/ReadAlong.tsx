@@ -10,18 +10,13 @@ import { useStore } from "../store";
 import { t, tr } from "../lib/i18n";
 import { RatePicker } from "./RatePicker";
 import { ReadAloudSettings } from "./ReadAloud";
+import { Tooltip } from "./Tooltip";
 
 /** The header controls. `owner` names the article; `sentences` are its marked sentences. */
 export function ReadAlongControls({ owner, sentences }: { owner: string; sentences: string[] }) {
   const { active, index, state, error } = useReadAlong(useShallow((s) => ({ active: s.owner === owner, index: s.index, state: s.state, error: s.error })));
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const h = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    document.addEventListener("pointerdown", h);
-    return () => document.removeEventListener("pointerdown", h);
-  }, [open]);
   // A key problem opens the engine popover, as the old 朗读 button did.
   useEffect(() => {
     if (!active || state !== "error" || !error) return;
@@ -54,8 +49,10 @@ export function ReadAlongControls({ owner, sentences }: { owner: string; sentenc
         </div>
       )}
       <RatePicker />
-      <button className="icon-btn sm" aria-label={t("朗读设置")} title={t("朗读设置")} aria-expanded={open} onClick={() => setOpen(!open)}><ChevronDown size={13} /></button>
-      {open && <ReadAloudSettings onClose={() => setOpen(false)} />}
+      <Tooltip label={t("朗读设置")} disabled={open}>
+        <button className="icon-btn sm" aria-label={t("朗读设置")} aria-expanded={open} onClick={() => setOpen(!open)}><ChevronDown size={13} /></button>
+      </Tooltip>
+      <ReadAloudSettings open={open} anchorRef={box} onClose={() => setOpen(false)} />
     </div>
   );
 }

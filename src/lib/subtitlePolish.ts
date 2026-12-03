@@ -15,8 +15,8 @@ import { providerFor, useStore } from "../store";
 
 async function pickProvider(): Promise<Provider> {
   const settings = useStore.getState().settings;
-  if (await llmReady("chat")) {
-    const p = providerFor(settings, "chat");
+  if (await llmReady("default")) {
+    const p = providerFor(settings, "default");
     if (p) return p;
   }
   if (await llmReady("translate")) {

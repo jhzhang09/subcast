@@ -1,9 +1,10 @@
 // Desktop typography popover (`Aa`) for long-form reading surfaces (DeepRead & AI Article).
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { Type } from "lucide-react";
 import { t } from "../lib/i18n";
 import { useStore } from "../store";
+import { Popover } from "./Popover";
 import { Tooltip } from "./Tooltip";
 
 export function ReadPrefsButton() {
@@ -19,22 +20,6 @@ export function ReadPrefsButton() {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent) => {
-      if (!box.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); setOpen(false); }
-    };
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
   return (
     <div className="pop-wrap" ref={box}>
       <Tooltip label={t("阅读排版")} disabled={open}>
@@ -48,9 +33,17 @@ export function ReadPrefsButton() {
           <Type size={13} /> Aa
         </button>
       </Tooltip>
-      {open && (
-        <div className="pop-card read-prefs-pop" role="dialog" aria-label={t("阅读排版")}>
-          <div className="rp-row">
+      <Popover
+        open={open}
+        onClose={() => setOpen(false)}
+        anchorRef={box}
+        align="right"
+        side="bottom"
+        className="pop-card read-prefs-pop"
+        role="dialog"
+        ariaLabel={t("阅读排版")}
+      >
+        <div className="rp-row">
             <span className="rp-label">{t("字体")}</span>
             <div className="seg-control sm">
               {([
@@ -105,8 +98,7 @@ export function ReadPrefsButton() {
               ))}
             </div>
           </div>
-        </div>
-      )}
+      </Popover>
     </div>
   );
 }

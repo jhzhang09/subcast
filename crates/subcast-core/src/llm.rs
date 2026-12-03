@@ -361,10 +361,10 @@ pub async fn chat_with_thinking(
     } else {
         initial_thinking_ctrl(&p.base_url, &p.model, thinking_mode)
     };
-    let mut budget = if thinking_mode == "high" {
-        max_tokens.max(65_536)
-    } else {
-        max_tokens.max(32_768)
+    let mut budget = match thinking_mode {
+        "high" => max_tokens.max(65_536),
+        "off" => max_tokens,
+        _ => max_tokens.max(32_768),
     };
     let mut omit_max_tokens = false;
     let mut stream_usage = !anthropic && wants_stream_usage(&p.base_url);

@@ -192,6 +192,23 @@ export function SyncSettings() {
         <label className="check">
           <input
             type="checkbox"
+            checked={sync.syncAiConfig}
+            onChange={(e) => void patchSync({ syncAiConfig: e.target.checked })}
+          />
+          {t("同时同步 AI 模型配置（各功能服务商与模型，不含 API Key）")}
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={sync.syncApiKeys}
+            disabled={!sync.syncAiConfig}
+            onChange={(e) => void patchSync({ syncApiKeys: e.target.checked })}
+          />
+          {t("同时同步 API Key（云同步端到端加密；iCloud、WebDAV 里以明文存放）")}
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
             checked={sync.autoSync}
             onChange={(e) => void patchSync({ autoSync: e.target.checked })}
           />

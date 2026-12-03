@@ -2,7 +2,8 @@
 //!          CrispASR program; depends on transcript::split_sentences_abbrev_safe and vad::tokenize_words_for_timing
 //!          for sentence and token boundaries.
 //! [OUTPUT]: provides the Qwen3-ForcedAligner model (spec, background download, status), CrispASR word-output
-//!           parsers, `align_text` (`--align-only`) and `sentences_from_words` (sentences timed by real words).
+//!           parsers, `MAX_ALIGN_SECS`, `align_text`, `sentences_from_words`, `window_segments_for_alignment`,
+//!           and `align_transcript_segments` (sentences timed by real words with byte offsets and confidence).
 //! [POS]: the word-timing layer of subcast-core. asr.rs (Qwen3 `-am`) and cloud.rs (DeepSeek text) call it to
 //!        time sentences; vad::align_sentences_to_audio stays the fallback. ops.rs owns the on/off setting.
 //! [PROTOCOL]: Update this header on change, then check CLAUDE.md
@@ -175,7 +176,8 @@ pub fn words_from_item(item: &Value, offset: f64) -> Vec<WordTiming> {
         if text.is_empty() { return None; }
         let s = offset + w["offsets"]["from"].as_f64()? / 1000.0;
         let e = offset + w["offsets"]["to"].as_f64().unwrap_or(0.0) / 1000.0;
-        Some(WordTiming { s, e: e.max(s), w: text.to_string() })
+        let score = w["score"].as_f64().or_else(|| w["p"].as_f64()).map(|x| x as f32);
+        Some(WordTiming { s, e: e.max(s), w: text.to_string(), score, sb: None, eb: None })
     }).collect()
 }
 
@@ -188,7 +190,8 @@ pub fn parse_align_only(body: &str, offset: f64) -> Result<Vec<WordTiming>> {
         if text.is_empty() { return None; }
         let s = offset + w["start"].as_f64()?;
         let e = offset + w["end"].as_f64().unwrap_or(0.0);
-        Some(WordTiming { s, e: e.max(s), w: text.to_string() })
+        let score = w["score"].as_f64().or_else(|| w["p"].as_f64()).map(|x| x as f32);
+        Some(WordTiming { s, e: e.max(s), w: text.to_string(), score, sb: None, eb: None })
     }).collect())
 }
 
@@ -260,19 +263,31 @@ pub fn sentences_from_words(text: &str, words: &[WordTiming]) -> Option<Vec<Segm
     let mut out = Vec::with_capacity(parts.len());
     for (part, ptoks) in parts.into_iter().zip(toks) {
         let mut timed: Vec<WordTiming> = Vec::with_capacity(ptoks.len());
+        let mut byte_pos = 0usize;
         for tok in ptoks {
             let n = key(&tok).len();
-            let (s, e) = if n == 0 {
-                (last_end, last_end) // punctuation alone: no sound of its own
+            let (s, e, score) = if n == 0 {
+                (last_end, last_end, None) // punctuation alone: no sound of its own
             } else {
-                let (a, b) = (&words[at(pos)], &words[at(pos + n - 1)]);
-                (a.s, b.e.max(a.s))
+                let lo = at(pos);
+                let hi = at(pos + n - 1);
+                let (a, b) = (&words[lo], &words[hi]);
+                let sc = words[lo..=hi].iter().filter_map(|w| w.score).reduce(f32::min);
+                (a.s, b.e.max(a.s), sc)
             };
             pos += n;
             let s = s.max(last_start); // keep order when the aligner overlaps neighbours
             last_start = s;
             last_end = e.max(s);
-            timed.push(WordTiming { s, e: e.max(s + 0.02), w: tok });
+            let (sb, eb) = if let Some(rel) = part[byte_pos..].find(&tok) {
+                let start_b = byte_pos + rel;
+                let end_b = start_b + tok.len();
+                byte_pos = end_b;
+                (Some(start_b as u32), Some(end_b as u32))
+            } else {
+                (None, None)
+            };
+            timed.push(WordTiming { s, e: e.max(s + 0.02), w: tok, score, sb, eb });
         }
         let Some(first) = timed.iter().find(|w| key(&w.w).len() > 0).or(timed.first()) else { continue };
         let start = first.s;
@@ -280,6 +295,58 @@ pub fn sentences_from_words(text: &str, words: &[WordTiming]) -> Option<Vec<Segm
         out.push(Segment { start, end, text: part, words: Some(timed), speaker: None });
     }
     (!out.is_empty()).then_some(out)
+}
+
+/// Keep each Qwen3-ForcedAligner call <= 90 s so it stays well clear of the 4.5-5 min accuracy degradation zone.
+pub const MAX_ALIGN_SECS: f64 = 90.0;
+
+/// Groups consecutive segments into `[first, last]` inclusive windows whose span `end - start` stays within `max_secs`.
+pub fn window_segments_for_alignment(segs: &[Segment], max_secs: f64) -> Vec<(usize, usize)> {
+    let mut windows = Vec::new();
+    if segs.is_empty() { return windows; }
+    let mut first = 0usize;
+    for i in 0..segs.len() {
+        let span = segs[i].end - segs[first].start;
+        if i > first && span > max_secs {
+            windows.push((first, i - 1));
+            first = i;
+        }
+    }
+    windows.push((first, segs.len() - 1));
+    windows
+}
+
+/// Aligns existing transcript cues against 16 kHz `pcm` in <= `MAX_ALIGN_SECS` windows to restore word timestamps
+/// and clean sentence splits; falls back to the original segments for any window that fails alignment.
+pub async fn align_transcript_segments(al: &Aligner, pcm: &[f32], segs: &[Segment]) -> Vec<Segment> {
+    if segs.is_empty() || pcm.is_empty() { return segs.to_vec(); }
+    let total_secs = pcm.len() as f64 / 16_000.0;
+    let mut out = Vec::with_capacity(segs.len());
+    for (first, last) in window_segments_for_alignment(segs, MAX_ALIGN_SECS) {
+        let win_segs = &segs[first..=last];
+        let win_start = (win_segs.first().unwrap().start - 1.0).max(0.0);
+        let win_end = (win_segs.last().unwrap().end + 1.0).min(total_secs);
+        let s_idx = ((win_start * 16_000.0) as usize).min(pcm.len());
+        let e_idx = ((win_end * 16_000.0) as usize).min(pcm.len());
+        if e_idx <= s_idx + 800 {
+            out.extend_from_slice(win_segs);
+            continue;
+        }
+        let text: String = win_segs.iter().map(|s| s.text.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
+        let uniform_speaker = win_segs.first().and_then(|s| s.speaker.as_ref()).filter(|sp| win_segs.iter().all(|w| w.speaker.as_ref() == Some(*sp))).cloned();
+        match align_text(al, &pcm[s_idx..e_idx], &text, win_start).await {
+            Ok(words) => if let Some(mut timed) = sentences_from_words(&text, &words) {
+                if let Some(sp) = uniform_speaker {
+                    for s in &mut timed { s.speaker = Some(sp.clone()); }
+                }
+                out.extend(timed);
+                continue;
+            },
+            Err(e) => eprintln!("[wordalign] window {first}..={last}: {e:#}"),
+        }
+        out.extend_from_slice(win_segs);
+    }
+    out
 }
 
 /// Sentences for a chunk of recognised `text` on `pcm` (starting at `offset`): timed by the aligner when it is
@@ -299,19 +366,21 @@ pub async fn time_chunk_text(al: Option<&Aligner>, text: &str, offset: f64, pcm:
 mod tests {
     use super::*;
 
-    fn w(s: f64, e: f64, t: &str) -> WordTiming { WordTiming { s, e, w: t.into() } }
+    fn w(s: f64, e: f64, t: &str) -> WordTiming { WordTiming::new(s, e, t.into()) }
 
     #[test]
     fn parses_align_only_json() {
         let body = r#"[
-  {"end":0.16,"start":0.0,"word":"Have"},
+  {"end":0.16,"start":0.0,"word":"Have","score":0.95},
   {"end":0.16,"start":0.16,"word":"a"},
   {"end":1.12,"start":0.64,"word":"sex."},
   {"end":1.2,"start":1.2,"word":"  "}
 ]"#;
         let ws = parse_align_only(body, 10.0).unwrap();
         assert_eq!(ws.len(), 3);
-        assert_eq!(ws[0], w(10.0, 10.16, "Have"));
+        assert_eq!(ws[0].w, "Have");
+        assert_eq!(ws[0].score, Some(0.95));
+        assert!((ws[0].s - 10.0).abs() < 1e-9 && (ws[0].e - 10.16).abs() < 1e-9);
         assert!((ws[2].s - 10.64).abs() < 1e-9 && (ws[2].e - 11.12).abs() < 1e-9);
         assert!(parse_align_only("not json", 0.0).is_err());
     }
@@ -374,5 +443,27 @@ mod tests {
         assert_eq!(ws.len(), 5);
         assert!(ws.windows(2).all(|p| p[1].s >= p[0].s));
         assert!((segs[0].start - 0.0).abs() < 1e-9 && (segs[0].end - 2.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn byte_offsets_and_alignment_windows_stay_exact() {
+        let text = "Hello, 世界!";
+        let mut words = vec![w(0.0, 0.3, "Hello"), w(0.4, 0.7, "世"), w(0.7, 1.0, "界")];
+        words[0].score = Some(0.91);
+        words[1].score = Some(0.84);
+        let segs = sentences_from_words(text, &words).unwrap();
+        for wt in segs[0].words.as_ref().unwrap() {
+            let sb = wt.sb.unwrap() as usize;
+            let eb = wt.eb.unwrap() as usize;
+            assert_eq!(&segs[0].text[sb..eb], wt.w);
+        }
+        let segs_300: Vec<Segment> = (0..30).map(|i| Segment {
+            start: i as f64 * 10.0, end: (i + 1) as f64 * 10.0, text: format!("Seg {i}"), words: None, speaker: None,
+        }).collect();
+        let wins = window_segments_for_alignment(&segs_300, MAX_ALIGN_SECS);
+        assert!(wins.len() >= 4);
+        for (a, b) in &wins {
+            assert!(segs_300[*b].end - segs_300[*a].start <= MAX_ALIGN_SECS);
+        }
     }
 }
