@@ -263,7 +263,8 @@ async function proofreadInBackground(ep: Episode, tr: Transcript) {
     const changed = new Set(res.changed);
     const items = res.transcript.segments.map((_, i) => (changed.has(i) ? null : prev?.items[i] ?? null));
     useJobs.setState((s) => ({
-      translations: { ...s.translations, [ep.id]: { items, running: false, failed: 0, engine: prev?.engine } },
+      // An episode with no translation keeps having none.
+      translations: prev ? { ...s.translations, [ep.id]: { items, running: false, failed: 0, engine: prev.engine } } : s.translations,
       transcripts: { ...s.transcripts, [ep.id]: res.transcript },
       transcriptUpdatedAt: { ...s.transcriptUpdatedAt, [ep.id]: Date.now() },
     }));
@@ -668,8 +669,11 @@ export async function retranslateLine(ep: Episode, tr: Transcript, index: number
  *  the subtitles on the video need the Chinese lines too. */
 export function autoTranslate(ep: Episode) {
   const t = useJobs.getState().transcripts[ep.id];
+  if (!t) return;
   const subMode = subtitleModeFor(useStore.getState().settings, ep);
-  if (!t || subMode === "original" || !needsTranslation(t)) return;
+  // Nothing to translate (a Chinese episode, or original subtitles only): the machine transcript is still
+  // proofread, since the subtitles, Q&A, guide and article all read it.
+  if (subMode === "original" || !needsTranslation(t)) { void proofreadInBackground(ep, t); return; }
   void loadTranslation(ep.id, t.segments.length).then(async () => {
     const job = useJobs.getState().translations[ep.id];
     if (!job || job.running || job.error || job.items.every((x) => x != null)) return;

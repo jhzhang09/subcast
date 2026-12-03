@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 依赖 ./proofread 的 proofreadSegments（纠错引擎）；./api 的 llmChat、saveTranscript、getBlob/setBlob；
+ * [INPUT]: 依赖 ./proofread 的 proofreadSegments（纠错引擎）；内置 AI 词表 crates/subcast-core/src/ai_lexicon.json；./api 的 llmChat、saveTranscript、getBlob/setBlob；
  *          ./jobs 的 episodeContext（术语与误写）；./ai 的 PROMPT_VERSION；../store 的 providerFor
  * [OUTPUT]: 导出 PROOFREAD_SOURCES、runProofread(ep, transcript, signal?) → { transcript, changed } | null
  * [POS]: ASR 纠错的应用层外壳。jobs.ts::proofreadInBackground 调用它；规则与协议全在 proofread.ts。
@@ -11,8 +11,14 @@ import { PROMPT_VERSION } from "./ai";
 import { episodeContext } from "./jobs";
 import { proofreadSegments, type Ask, type ProofreadTerm } from "./proofread";
 import { providerFor, useStore } from "../store";
+import lexiconJson from "../../crates/subcast-core/src/ai_lexicon.json";
 
-/** 机器转写的来源。节目方与 YouTube 人工字幕不纠。 */
+/** 内置 AI 词表（与 Rust ASR 热词共用一份 JSON），写成一行一组：「正确写法 <- 误写 / 误写」。 */
+const LEXICON = (lexiconJson.terms as { t: string; v?: string[] }[])
+  .map((x) => (x.v?.length ? `${x.t} <- ${x.v.join(" / ")}` : x.t))
+  .join("; ");
+
+/** 机器转写的来源（共享库的副本带 "shared:" 前缀）。节目方与 YouTube 人工字幕不纠。 */
 export const PROOFREAD_SOURCES = new Set(["whisper", "cloud", "youtube-auto", "youtube-auto-polished"]);
 const MARK_KIND = "proofread";
 const markId = (epId: string) => `pf:${epId}`;
@@ -30,7 +36,8 @@ function fingerprint(tr: Transcript): string {
  * 存盘会删掉译文 blob，但翻译记忆按原文存：没改的行由 translateEpisode 从记忆补回，只有改过的行重译。
  */
 export async function runProofread(ep: Episode, tr: Transcript, signal?: AbortSignal): Promise<{ transcript: Transcript; changed: number[] } | null> {
-  if (!PROOFREAD_SOURCES.has(tr.source) || !tr.segments.length) return null;
+  // 共享库来的识别稿带 "shared:" 前缀（如 "shared:cloud"），同样是机器转写。
+  if (!PROOFREAD_SOURCES.has(tr.source.replace(/^shared:/, "")) || !tr.segments.length) return null;
   const mark = fingerprint(tr);
   if ((await api.getBlob(markId(ep.id), MARK_KIND).catch(() => null)) === mark) return null;
   const provider = providerFor(useStore.getState().settings, "translate");
@@ -52,7 +59,7 @@ export async function runProofread(ep: Episode, tr: Transcript, signal?: AbortSi
     signal: sig,
   });
   const parallel = provider.group === "local" || provider.protocol === "cli" ? 1 : 3;
-  const res = await proofreadSegments(tr.segments, ask, { header, terms, parallel, signal });
+  const res = await proofreadSegments(tr.segments, ask, { header, terms, lexicon: LEXICON, parallel, signal });
   if (signal?.aborted) return null;
   // 一半以上的窗口失败：不记指纹，下次再试。
   if (res.stats.failedWindows * 2 > res.stats.windows) return null;
