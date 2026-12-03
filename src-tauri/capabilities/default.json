@@ -99,6 +99,7 @@
     "allow-save-image",
     "allow-learn-clip",
     "allow-save-text",
+    "allow-export-pdf",
     "allow-export-anki",
     "allow-set-menu-labels",
     "allow-download-episode",

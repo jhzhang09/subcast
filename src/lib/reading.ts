@@ -81,6 +81,7 @@ export function useReadingSettings() {
     readSize: x.settings.readSize,
     readLeading: x.settings.readLeading,
     readPaper: x.settings.readPaper,
+    readStamps: x.settings.readStamps,
   })));
   useEffect(() => {
     const root = document.documentElement.style;
@@ -101,5 +102,29 @@ export function useReadingSettings() {
     root.setProperty("--read-size", READ_SIZE[s.readSize ?? "md"]);
     root.setProperty("--read-leading", READ_LEADING[s.readLeading ?? "normal"]);
     document.documentElement.dataset.readPaper = s.readPaper ?? "default";
-  }, [s.subtitleSize, s.subtitleScale, s.subtitleOrigScale, s.subtitleLift, s.subtitleFont, s.subtitleLook, s.subtitleOrder, s.chatSize, s.chatScale, s.audioNextLine, s.readFont, s.readSize, s.readLeading, s.readPaper]);
+    document.documentElement.dataset.readStamps = s.readStamps ?? "show";
+  }, [s.subtitleSize, s.subtitleScale, s.subtitleOrigScale, s.subtitleLift, s.subtitleFont, s.subtitleLook, s.subtitleOrder, s.chatSize, s.chatScale, s.audioNextLine, s.readFont, s.readSize, s.readLeading, s.readPaper, s.readStamps]);
+
+  useEffect(() => {
+    if (s.readStamps !== "hide") {
+      delete document.documentElement.dataset.readStampsPeek;
+      return;
+    }
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key === "Alt" && !e.metaKey && !e.ctrlKey) document.documentElement.dataset.readStampsPeek = "on";
+    };
+    const onClear = (e?: KeyboardEvent) => {
+      if (!e || e.key === "Alt") delete document.documentElement.dataset.readStampsPeek;
+    };
+    const onBlur = () => { delete document.documentElement.dataset.readStampsPeek; };
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onClear);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onClear);
+      window.removeEventListener("blur", onBlur);
+      delete document.documentElement.dataset.readStampsPeek;
+    };
+  }, [s.readStamps]);
 }

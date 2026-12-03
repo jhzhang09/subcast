@@ -392,15 +392,15 @@ pub async fn add_subscription_with_fallback(
         }
     }
 
-    // L4 exact show title lookup fallback (10s lookup + 15s fetch)
+    // L4 exact show title lookup fallback (10s lookup + up to 3 alternatives, 15s fetch each)
     if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Ok(Ok(Some(alt_url))) = tokio::time::timeout(
+        if let Ok(Ok(alts)) = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            feeds::find_show_by_exact_title(t),
+            feeds::find_show_alternatives_by_exact_title(t),
         )
         .await
         {
-            if alt_url.trim() != input.trim() {
+            for alt_url in alts.into_iter().filter(|u| u.trim() != input.trim()).take(3) {
                 if let Ok(Ok(fetched)) = tokio::time::timeout(
                     std::time::Duration::from_secs(15),
                     fetch_input(ctx, &alt_url),
